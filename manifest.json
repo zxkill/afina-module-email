@@ -3,12 +3,12 @@
   "apiVersion": 1,
   "id": "dev.afina.email",
   "name": "Почта",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "author": "Afina Core",
   "description": "Сводка и поиск Gmail с отдельным подключением OAuth.",
-  "type": "host",
+  "type": "dex",
   "category": "email",
-  "minServerVersion": "0.1.0",
+  "minServerVersion": "0.2.0",
   "official": true,
   "defaultEnabled": false,
   "permissions": [
@@ -156,5 +156,7 @@
         "title": "Публичный HTTPS Redirect URI"
       }
     }
-  }
+  },
+  "sdkVersion": 1,
+  "entryPoint": "dev.afina.modules.email.EntryPoint"
 }

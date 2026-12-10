@@ -1,5 +1,7 @@
 # Почта для Афины
 
-Сводка и поиск Gmail с отдельным подключением OAuth. Установите через «Возможности → Каталог модулей» в Афина Core 0.1.0 или новее. Для Gmail понадобятся свой OAuth Client ID и публичный HTTPS-адрес callback.
+Модуль Gmail для Афины. Для подключения укажите свой Google OAuth Client ID, секрет и HTTPS Redirect URI в настройках модуля.
 
-Манифест подписан Ed25519. Адреса выпусков перечислены в [каталоге Афины](https://github.com/zxkill/afina-core/blob/main/modules/registry.json).
+Установка доступна через «Возможности → Каталог модулей» в Афине Core 0.2.0 и новее. GitHub Release содержит `module.zip` с DEX-кодом и подписанным манифестом. Исходный `manifest.json` содержит метаданные сборки.
+
+[Как собрать модуль](https://github.com/zxkill/afina-core/blob/main/docs/INTEGRATIONS.md)

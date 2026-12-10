@@ -1,0 +1,160 @@
+{
+  "manifestVersion": 1,
+  "apiVersion": 1,
+  "id": "dev.afina.email",
+  "name": "?????",
+  "version": "0.1.0",
+  "author": "Afina Core",
+  "description": "?????? ? ????? Gmail ? ????????? ???????????? OAuth.",
+  "type": "host",
+  "category": "email",
+  "minServerVersion": "0.1.0",
+  "official": true,
+  "defaultEnabled": false,
+  "permissions": [
+    "email.read",
+    "email.delete",
+    "network"
+  ],
+  "tools": [
+    {
+      "name": "email.list",
+      "description": "????? ? ????????? ??????.",
+      "timeoutMs": 20000,
+      "permissions": [],
+      "confirmation": "never",
+      "args": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20
+          }
+        },
+        "required": []
+      }
+    },
+    {
+      "name": "email.summary",
+      "description": "?????? ????????????? ?????.",
+      "timeoutMs": 20000,
+      "permissions": [],
+      "confirmation": "never"
+    },
+    {
+      "name": "email.read",
+      "description": "????????? ?????? ?? ??????????????.",
+      "timeoutMs": 20000,
+      "permissions": [],
+      "confirmation": "never",
+      "args": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ]
+      }
+    },
+    {
+      "name": "email.delete",
+      "description": "??????????? ?????? ? ???????.",
+      "timeoutMs": 20000,
+      "permissions": [
+        "email.delete"
+      ],
+      "confirmation": "always",
+      "args": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 20
+          }
+        },
+        "required": [
+          "ids"
+        ]
+      }
+    },
+    {
+      "name": "email.untrash",
+      "description": "???????????? ?????? ?? ???????.",
+      "timeoutMs": 20000,
+      "permissions": [],
+      "confirmation": "never",
+      "args": {
+        "type": "object",
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1,
+            "maxItems": 20
+          }
+        },
+        "required": [
+          "ids"
+        ]
+      }
+    }
+  ],
+  "intents": {
+    "email.list": "email.list",
+    "email.summary": "email.summary",
+    "email.read": "email.read",
+    "email.delete": "email.delete"
+  },
+  "auth": {
+    "type": "oauth2",
+    "authorizationUrl": "https://accounts.google.com/o/oauth2/v2/auth",
+    "tokenUrl": "https://oauth2.googleapis.com/token",
+    "scopes": [
+      "https://www.googleapis.com/auth/gmail.readonly",
+      "https://www.googleapis.com/auth/gmail.modify"
+    ],
+    "pkce": true
+  },
+  "settings": {
+    "type": "object",
+    "properties": {
+      "provider": {
+        "type": "string",
+        "title": "?????????",
+        "enum": [
+          "gmail"
+        ]
+      },
+      "address": {
+        "type": "string",
+        "title": "????? ?????"
+      },
+      "clientId": {
+        "type": "string",
+        "title": "Google OAuth Client ID"
+      },
+      "clientSecret": {
+        "type": "string",
+        "title": "Google OAuth Client Secret",
+        "format": "password"
+      },
+      "redirectUri": {
+        "type": "string",
+        "title": "????????? HTTPS Redirect URI"
+      }
+    }
+  }
+}

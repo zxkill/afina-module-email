@@ -2,10 +2,10 @@
   "manifestVersion": 1,
   "apiVersion": 1,
   "id": "dev.afina.email",
-  "name": "?????",
-  "version": "0.1.0",
+  "name": "Почта",
+  "version": "0.1.1",
   "author": "Afina Core",
-  "description": "?????? ? ????? Gmail ? ????????? ???????????? OAuth.",
+  "description": "Сводка и поиск Gmail с отдельным подключением OAuth.",
   "type": "host",
   "category": "email",
   "minServerVersion": "0.1.0",
@@ -19,7 +19,7 @@
   "tools": [
     {
       "name": "email.list",
-      "description": "????? ? ????????? ??????.",
+      "description": "Поиск и последние письма.",
       "timeoutMs": 20000,
       "permissions": [],
       "confirmation": "never",
@@ -40,14 +40,14 @@
     },
     {
       "name": "email.summary",
-      "description": "?????? ????????????? ?????.",
+      "description": "Сводка непрочитанных писем.",
       "timeoutMs": 20000,
       "permissions": [],
       "confirmation": "never"
     },
     {
       "name": "email.read",
-      "description": "????????? ?????? ?? ??????????????.",
+      "description": "Прочитать письмо по идентификатору.",
       "timeoutMs": 20000,
       "permissions": [],
       "confirmation": "never",
@@ -65,7 +65,7 @@
     },
     {
       "name": "email.delete",
-      "description": "??????????? ?????? ? ???????.",
+      "description": "Переместить письма в Корзину.",
       "timeoutMs": 20000,
       "permissions": [
         "email.delete"
@@ -90,7 +90,7 @@
     },
     {
       "name": "email.untrash",
-      "description": "???????????? ?????? ?? ???????.",
+      "description": "Восстановить письма из Корзины.",
       "timeoutMs": 20000,
       "permissions": [],
       "confirmation": "never",
@@ -133,14 +133,14 @@
     "properties": {
       "provider": {
         "type": "string",
-        "title": "?????????",
+        "title": "Провайдер",
         "enum": [
           "gmail"
         ]
       },
       "address": {
         "type": "string",
-        "title": "????? ?????"
+        "title": "Адрес почты"
       },
       "clientId": {
         "type": "string",
@@ -153,7 +153,7 @@
       },
       "redirectUri": {
         "type": "string",
-        "title": "????????? HTTPS Redirect URI"
+        "title": "Публичный HTTPS Redirect URI"
       }
     }
   }

@@ -3,12 +3,12 @@
   "apiVersion": 1,
   "id": "dev.afina.email",
   "name": "Почта",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "Afina Core",
   "description": "Сводка и поиск Gmail с отдельным подключением OAuth.",
   "type": "dex",
   "category": "email",
-  "minServerVersion": "0.2.0",
+  "minServerVersion": "0.5.1",
   "official": true,
   "defaultEnabled": false,
   "permissions": [
@@ -158,5 +158,20 @@
     }
   },
   "sdkVersion": 1,
-  "entryPoint": "dev.afina.modules.email.EntryPoint"
+  "entryPoint": "dev.afina.modules.email.EntryPoint",
+  "widgets": [
+    {
+      "id": "email.summary",
+      "name": "Почта",
+      "description": "Сводка непрочитанных писем",
+      "sizes": [
+        "small",
+        "medium",
+        "large"
+      ],
+      "defaultSize": "medium",
+      "refreshSec": 900,
+      "tool": "email.summary"
+    }
+  ]
 }

@@ -21,9 +21,10 @@
 ## Документация
 
 1. `README.md` этого репозитория.
-2. `afina-core/docs/INTEGRATIONS.md` — SDK, манифест, OAuth, установка, подпись.
-3. `afina-core/docs/CORE_INDEPENDENCE.md` — границы модулей.
-4. `afina-core/source/android/app/src/main/java/dev/afina/core/integrations/OAuthService.kt`
+2. `afina-core/docs/MODULE_CONTRACT.md` — полный контракт разработки модулей.
+3. `afina-core/docs/INTEGRATIONS.md` — каталог, OAuth, установка, подпись.
+4. `afina-core/docs/CORE_INDEPENDENCE.md` — границы модулей.
+5. `afina-core/source/android/app/src/main/java/dev/afina/core/integrations/OAuthService.kt`
    — контракт OAuth.
 
 ## Сборка

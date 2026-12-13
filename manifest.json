@@ -3,12 +3,12 @@
   "apiVersion": 1,
   "id": "dev.afina.email",
   "name": "Почта",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "author": "Afina Core",
   "description": "Сводка, поиск и умная чистка Gmail: реклама, спам, соцсети и старые письма с подтверждением.",
   "type": "dex",
   "category": "email",
-  "minServerVersion": "0.7.7",
+  "minServerVersion": "0.7.8",
   "official": true,
   "defaultEnabled": false,
   "permissions": [
@@ -48,32 +48,8 @@
       "confirmation": "never"
     },
     {
-      "name": "email.review",
-      "description": "Показывает кандидатов на удаление (реклама, спам, соцсети, уведомления, старые) и ничего не удаляет. Список виден на экране, голосом читается только короткая сводка. Для удаления после просмотра используйте email.cleanup.",
-      "timeoutMs": 30000,
-      "permissions": [],
-      "confirmation": "never",
-      "args": {
-        "type": "object",
-        "properties": {
-          "category": {
-            "type": "string",
-            "enum": ["ads", "spam", "social", "updates", "forums", "old", "all"],
-            "description": "ads — реклама и рассылки, spam — спам, social — соцсети, updates — уведомления, forums — форумы, old — старше 90 дней, all — всё сразу. По умолчанию ads."
-          },
-          "limit": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 20,
-            "description": "Сколько писем показать (по умолчанию 10)."
-          }
-        },
-        "required": []
-      }
-    },
-    {
       "name": "email.cleanup",
-      "description": "Собирает ненужное (реклама, спам, соцсети, уведомления, старые) и сразу показывает список с кнопками «Подтвердить»/«Отмена». Ничего не удаляет до подтверждения, голосом читается только короткая фраза. Вызывайте на «давай удалим самое ненужное», «почисти почту».",
+      "description": "Единственный инструмент для чистки: собирает рекламу, спам, соцсети, уведомления или старые письма и сразу показывает список с кнопками «Подтвердить»/«Отмена». Ничего не удаляет без подтверждения, голосом читается только короткая фраза. Вызывайте на «почисти», «удали», «покажи рекламу/спам», «что можно удалить».",
       "timeoutMs": 30000,
       "permissions": [
         "email.delete"
@@ -99,7 +75,7 @@
     },
     {
       "name": "email.read",
-      "description": "Прочитать письмо по идентификатору из email.list или email.review.",
+      "description": "Прочитать письмо по идентификатору из email.list.",
       "timeoutMs": 20000,
       "permissions": [],
       "confirmation": "never",
@@ -116,27 +92,8 @@
       }
     },
     {
-      "name": "email.delete_proposed",
-      "description": "Убирает в Корзину ровно тот список, который показал последний email.review. Вызывайте только после явного согласия пользователя. Вернуть письма можно через email.untrash.",
-      "timeoutMs": 30000,
-      "permissions": [
-        "email.delete"
-      ],
-      "confirmation": "always",
-      "args": {
-        "type": "object",
-        "properties": {
-          "proposalId": {
-            "type": "string",
-            "description": "Необязательно: id предложения из email.review. Пусто — последнее предложение."
-          }
-        },
-        "required": []
-      }
-    },
-    {
       "name": "email.delete",
-      "description": "Убирает в Корзину конкретные письма по id. Используйте только когда id уже известны из списка и пользователь подтвердил удаление.",
+      "description": "Убирает в Корзину конкретные письма по id. Используйте только когда id уже известны из списка email.list и пользователь подтвердил удаление.",
       "timeoutMs": 20000,
       "permissions": [
         "email.delete"
@@ -186,9 +143,6 @@
   "intents": {
     "email.list": "email.list",
     "email.summary": "email.summary",
-    "email.review_ads": "email.review",
-    "email.review_spam": "email.review",
-    "email.review_all": "email.review",
     "email.cleanup_all": "email.cleanup",
     "email.cleanup_ads": "email.cleanup",
     "email.cleanup_spam": "email.cleanup",
@@ -274,37 +228,6 @@
       ]
     },
     {
-      "intent": "email.review_ads",
-      "phrases": [
-        "покажи рекламу",
-        "реклама в почте",
-        "рассылки в почте"
-      ],
-      "params": {
-        "category": "ads"
-      }
-    },
-    {
-      "intent": "email.review_spam",
-      "phrases": [
-        "покажи спам",
-        "спам в почте"
-      ],
-      "params": {
-        "category": "spam"
-      }
-    },
-    {
-      "intent": "email.review_all",
-      "phrases": [
-        "что можно удалить",
-        "что почистить в почте"
-      ],
-      "params": {
-        "category": "all"
-      }
-    },
-    {
       "intent": "email.cleanup_all",
       "phrases": [
         "давай удалим самое ненужное",
@@ -327,7 +250,9 @@
         "разбери ящик",
         "наведи порядок в почте",
         "убери лишнее из почты",
-        "убери лишнее"
+        "убери лишнее",
+        "что можно удалить",
+        "что почистить в почте"
       ],
       "params": {
         "category": "all",
@@ -337,6 +262,9 @@
     {
       "intent": "email.cleanup_ads",
       "phrases": [
+        "покажи рекламу",
+        "реклама в почте",
+        "рассылки в почте",
         "удали реклам",
         "убери реклам",
         "почисти реклам",
@@ -350,6 +278,8 @@
     {
       "intent": "email.cleanup_spam",
       "phrases": [
+        "покажи спам",
+        "спам в почте",
         "удали спам",
         "убери спам",
         "почисти спам",

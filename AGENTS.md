@@ -5,12 +5,12 @@
 
 ## Что важно
 
-- `manifest.json`: id `dev.afina.email`, version `0.4.2`, `minServerVersion`
-  `0.7.7`, entryPoint `dev.afina.modules.email.EntryPoint`.
-- Инструменты: `email.list`, `email.summary`, `email.review`, `email.cleanup`,
-  `email.read`, `email.delete_proposed`, `email.delete`, `email.untrash`.
-  Удаление — через `email.cleanup`: он строит список и возвращает подтверждение
-  с кнопками; голосом читается только короткая фраза, список виден на экране.
+- `manifest.json`: id `dev.afina.email`, version `0.5.0`, `minServerVersion`
+  `0.7.8`, entryPoint `dev.afina.modules.email.EntryPoint`.
+- Инструменты: `email.list`, `email.summary`, `email.cleanup`, `email.read`,
+  `email.delete`, `email.untrash`. `email.cleanup` — единственный путь чистки:
+  строит список и показывает подтверждение с кнопками; голосом читается только
+  короткая фраза.
 - Триггеры: `email.summary` («почта», «письма», «непрочитанные письма», «сводка
   почты») и `email.list` («последние письма»). Фразы только в манифесте.
 - OAuth: `EmailModule` использует `ModuleHost.oauth` (`OAuthService`). Client ID

@@ -51,6 +51,7 @@ class EmailModule(
                 "email.list" -> list(token.token!!, context.args)
                 "email.summary" -> summary(token.token!!)
                 "email.review" -> review(token.token!!, context.args, userId)
+                "email.cleanup" -> cleanup(token.token!!, context.args, userId, context.confirmed)
                 "email.read" -> read(token.token!!, context.args)
                 "email.delete" -> trash(token.token!!, context.args, undo = false)
                 "email.untrash" -> trash(token.token!!, context.args, undo = true)
@@ -176,7 +177,14 @@ class EmailModule(
      * ads live in Promotions, newsletters usually carry them too, spam is a
      * label. The result is kept as a proposal for `email.delete_proposed`.
      */
-    private fun review(token: String, args: JsonObject, userId: String): ToolCallResult {
+    private data class BuiltProposal(
+        val entries: List<Pair<Mail, String>>,
+        val ids: List<String>,
+        val labels: String,
+        val proposalId: String,
+    )
+
+    private fun buildProposal(token: String, args: JsonObject, userId: String): BuiltProposal {
         val category = (args.stringArg("category") ?: "ads").trim().lowercase()
         val limit = (args.intArg("limit") ?: 10).coerceIn(1, 20)
         val queries = when (category) {
@@ -202,35 +210,81 @@ class EmailModule(
             val page = page(token, query, minOf(perQuery, limit - found.size))
             for (mail in page.messages) found.putIfAbsent(mail.id, mail to label)
         }
-        if (found.isEmpty()) {
-            return ToolCallResult(true, "Ничего для удаления не нашлось.", buildJsonObject { put("count", 0) })
-        }
+        if (found.isEmpty()) return BuiltProposal(emptyList(), emptyList(), "", "")
         val entries = found.values.take(limit)
         val ids = entries.map { it.first.id }
         val labels = entries.map { it.second }.distinct().joinToString(", ")
         pruneProposals()
         val proposalId = "mail_" + System.nanoTime().toString(36)
         proposals[userId] = Proposal(proposalId, ids, labels, System.currentTimeMillis())
-        val text = buildString {
-            append("Кандидаты на удаление ($labels): ${entries.size}.\n")
-            entries.forEachIndexed { index, (mail, _) ->
-                append(index + 1)
-                append(". ")
-                append(mail.from.ifBlank { "неизвестный" })
-                append(" — ")
-                append(mail.subject.ifBlank { "(без темы)" })
-                append(" (")
-                append(mail.date.take(16))
-                append(")\n")
-            }
-            append("\nНичего не удалено. Скажите «удаляй», и я уберу эти письма в Корзину. Вернуть можно словом «восстанови».")
+        return BuiltProposal(entries, ids, labels, proposalId)
+    }
+
+    private fun proposalText(built: BuiltProposal, header: String): String = buildString {
+        append(header)
+        built.entries.forEachIndexed { index, (mail, _) ->
+            append("\n")
+            append(index + 1)
+            append(". ")
+            append(mail.from.ifBlank { "неизвестный" })
+            append(" — ")
+            append(mail.subject.ifBlank { "(без темы)" })
+            append(" (")
+            append(mail.date.take(16))
+            append(")")
         }
-        return ToolCallResult(true, text.trim(), buildJsonObject {
-            put("count", entries.size)
-            put("category", category)
-            put("proposalId", proposalId)
-            put("ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
-        })
+    }
+
+    /**
+     * Read-only list of likely clutter. The voice gets a short phrase and the
+     * chat gets the long list via displayText.
+     */
+    private fun review(token: String, args: JsonObject, userId: String): ToolCallResult {
+        val built = buildProposal(token, args, userId)
+        if (built.entries.isEmpty()) {
+            return ToolCallResult(true, "Ничего для удаления не нашлось.", buildJsonObject { put("count", 0) })
+        }
+        val display = proposalText(
+            built,
+            "Кандидаты на удаление (${built.labels}): ${built.entries.size}.",
+        ) + "\n\nНичего не удалено. Скажите «удаляй» — покажу подтверждение."
+        val speech = "Нашёл ${built.entries.size} писем (${built.labels}). Список на экране."
+        return ToolCallResult(true, speech, buildJsonObject {
+            put("count", built.entries.size)
+            put("category", args.stringArg("category") ?: "ads")
+            put("proposalId", built.proposalId)
+            put("ids", buildJsonArray { built.ids.forEach { add(JsonPrimitive(it)) } })
+        }, displayText = display)
+    }
+
+    /**
+     * Builds the same list and asks for confirmation right away: the core shows
+     * [ToolCallResult.confirmationPrompt] in a scrollable dialog with
+     * «Подтвердить»/«Отмена», and the voice reads only [text]. On approval the
+     * tool runs with confirmed=true and trashes exactly that proposal.
+     */
+    private fun cleanup(token: String, args: JsonObject, userId: String, confirmed: Boolean): ToolCallResult {
+        if (confirmed) return deleteProposed(token, args, userId)
+        val built = buildProposal(token, args, userId)
+        if (built.entries.isEmpty()) {
+            return ToolCallResult(true, "Ничего для удаления не нашлось.", buildJsonObject { put("count", 0) })
+        }
+        val prompt = proposalText(
+            built,
+            "Удалить в Корзину ${built.entries.size} писем (${built.labels})?",
+        ) + "\n\n«Подтвердить» — удалить, «Отмена» — оставить."
+        return ToolCallResult(
+            ok = false,
+            text = "Нашёл ${built.entries.size} писем. Подтвердите удаление на экране.",
+            data = buildJsonObject {
+                put("count", built.entries.size)
+                put("proposalId", built.proposalId)
+                put("ids", buildJsonArray { built.ids.forEach { add(JsonPrimitive(it)) } })
+            },
+            displayText = prompt,
+            needsConfirmation = true,
+            confirmationPrompt = prompt,
+        )
     }
 
     /** Trashes exactly the last reviewed list; never accepts model-invented ids. */

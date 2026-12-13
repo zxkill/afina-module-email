@@ -5,7 +5,7 @@
 
 ## Что важно
 
-- `manifest.json`: id `dev.afina.email`, version `0.3.0`, `minServerVersion`
+- `manifest.json`: id `dev.afina.email`, version `0.3.1`, `minServerVersion`
   `0.7.2`, entryPoint `dev.afina.modules.email.EntryPoint`.
 - Инструменты: `email.list`, `email.summary`, `email.review`, `email.read`,
   `email.delete_proposed`, `email.delete`, `email.untrash`. Удаление всегда

@@ -98,18 +98,21 @@ class EmailModule(
      * Category counts let the user say "удали рекламу" without guessing.
      */
     private fun summary(token: String): ToolCallResult {
-        val unread = count(token, "is:unread in:inbox")
-        val spam = count(token, "in:spam")
+        // Gmail's resultSizeEstimate is a coarse guess (it returns the same
+        // number for any large result), so counts come from system labels.
+        val labels = labelCounts(token)
+        val unread = labels.unread("INBOX")
+        val spam = labels.total("SPAM")
         if (unread == 0) {
             val text = if (spam > 0) "Непрочитанных нет. В спаме: $spam." else "Непрочитанных нет."
             return ToolCallResult(true, text, buildJsonObject {
                 put("unread", 0); put("spam", spam)
             })
         }
-        val important = count(token, "is:unread is:important in:inbox")
-        val ads = count(token, "is:unread category:promotions in:inbox")
-        val social = count(token, "is:unread category:social in:inbox")
-        val updates = count(token, "is:unread category:updates in:inbox")
+        val important = labels.unread("IMPORTANT")
+        val ads = labels.unread("CATEGORY_PROMOTIONS")
+        val social = labels.unread("CATEGORY_SOCIAL")
+        val updates = labels.unread("CATEGORY_UPDATES")
         val top = if (important > 0) {
             messageList(token, "is:unread is:important in:inbox", 3)
         } else {
@@ -286,12 +289,23 @@ class EmailModule(
         val newsletter: Boolean,
     )
 
-    private data class Page(val messages: List<Mail>, val estimate: Int)
+    private data class Page(val messages: List<Mail>)
+    private data class LabelCount(val unread: Int, val total: Int)
 
-    private fun count(token: String, query: String): Int {
-        val root = gmailRequest(token, "GET", "messages?maxResults=1&q=${enc(query)}")
-        return root["resultSizeEstimate"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
+    private fun labelCounts(token: String): Map<String, LabelCount> {
+        val root = gmailRequest(token, "GET", "labels")
+        val labels = root["labels"] as? JsonArray ?: return emptyMap()
+        return labels.mapNotNull { it as? JsonObject }.mapNotNull { obj ->
+            val id = obj["id"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            id to LabelCount(
+                unread = obj["messagesUnread"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
+                total = obj["messagesTotal"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
+            )
+        }.toMap()
     }
+
+    private fun Map<String, LabelCount>.unread(id: String): Int = this[id]?.unread ?: 0
+    private fun Map<String, LabelCount>.total(id: String): Int = this[id]?.total ?: 0
 
     private fun page(token: String, query: String, limit: Int): Page {
         val suffix = buildString {
@@ -299,11 +313,10 @@ class EmailModule(
             if (query.isNotBlank()) append("&q=").append(enc(query))
         }
         val root = gmailRequest(token, "GET", suffix)
-        val estimate = root["resultSizeEstimate"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0
         val ids = (root["messages"] as? JsonArray)
             ?.mapNotNull { (it as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull }
             .orEmpty()
-        return Page(ids.map { fetchMessage(token, it, full = false) }, estimate)
+        return Page(ids.map { fetchMessage(token, it, full = false) })
     }
 
     private fun messageList(token: String, query: String, limit: Int): List<Mail> =

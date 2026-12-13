@@ -99,24 +99,25 @@ class EmailModule(
      */
     private fun summary(token: String): ToolCallResult {
         // Gmail's resultSizeEstimate is a coarse guess (it returns the same
-        // number for any large result), so counts come from system labels.
+        // number for any large result), so counts come from system labels and
+        // from a real id list capped at one page (500) for the unread total.
         val labels = labelCounts(token)
-        val unread = labels.unread("INBOX")
+        val unreadCount = count(token, "is:unread")
         val spam = labels.total("SPAM")
-        if (unread == 0) {
+        if (unreadCount.value == 0) {
             val text = if (spam > 0) "Непрочитанных нет. В спаме: $spam." else "Непрочитанных нет."
             return ToolCallResult(true, text, buildJsonObject {
                 put("unread", 0); put("spam", spam)
             })
         }
         val important = labels.unread("IMPORTANT")
-        val ads = labels.unread("CATEGORY_PROMOTIONS")
-        val social = labels.unread("CATEGORY_SOCIAL")
-        val updates = labels.unread("CATEGORY_UPDATES")
+        val ads = labels.total("CATEGORY_PROMOTIONS")
+        val social = labels.total("CATEGORY_SOCIAL")
+        val updates = labels.total("CATEGORY_UPDATES")
         val top = if (important > 0) {
-            messageList(token, "is:unread is:important in:inbox", 3)
+            messageList(token, "is:unread is:important", 3)
         } else {
-            messageList(token, "is:unread -category:promotions -category:social in:inbox", 3)
+            messageList(token, "is:unread -category:promotions -category:social", 3)
         }
         val categories = buildList {
             if (ads > 0) add("реклама $ads")
@@ -125,10 +126,11 @@ class EmailModule(
             if (spam > 0) add("спам $spam")
         }
         val text = buildString {
-            append("Непрочитанных: $unread")
+            append("Непрочитанных: ")
+            append(if (unreadCount.capped) "500+" else unreadCount.value.toString())
             if (important > 0) append(", важных: $important")
             append(".")
-            if (categories.isNotEmpty()) append(" По категориям: ${categories.joinToString(", ")}.")
+            if (categories.isNotEmpty()) append(" В почте: ${categories.joinToString(", ")}.")
             if (top.isNotEmpty()) {
                 append(if (important > 0) " Главное: " else " Последние: ")
                 append(top.take(3).joinToString("; ") { "${it.from}: ${it.subject}" })
@@ -139,7 +141,7 @@ class EmailModule(
             }
         }
         return ToolCallResult(true, text, buildJsonObject {
-            put("unread", unread); put("important", important); put("ads", ads)
+            put("unread", unreadCount.value); put("important", important); put("ads", ads)
             put("social", social); put("updates", updates); put("spam", spam)
             put("latest", buildJsonArray {
                 top.forEach { add(buildJsonObject { put("id", it.id); put("subject", it.subject) }) }
@@ -291,6 +293,13 @@ class EmailModule(
 
     private data class Page(val messages: List<Mail>)
     private data class LabelCount(val unread: Int, val total: Int)
+    private data class Count(val value: Int, val capped: Boolean)
+
+    private fun count(token: String, query: String): Count {
+        val root = gmailRequest(token, "GET", "messages?maxResults=500&q=${enc(query)}")
+        val size = (root["messages"] as? JsonArray)?.size ?: 0
+        return Count(size, size >= 500)
+    }
 
     private fun labelCounts(token: String): Map<String, LabelCount> {
         val root = gmailRequest(token, "GET", "labels")

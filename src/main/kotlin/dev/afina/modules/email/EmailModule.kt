@@ -180,7 +180,7 @@ internal open class GmailMailbox {
             "updates" -> listOf("category:updates in:inbox")
             "forums" -> listOf("category:forums in:inbox")
             "old" -> listOf("older_than:90d in:inbox -is:starred")
-            "all" -> listOf("category:promotions in:inbox", "category:social in:inbox", "category:updates in:inbox", "in:spam")
+            "all" -> listOf("category:promotions in:inbox", "category:social in:inbox", "category:forums in:inbox", "in:spam")
             else -> listOf("category:promotions in:inbox")
         }
         val found = LinkedHashMap<String, Mail>()

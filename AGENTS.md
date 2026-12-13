@@ -5,14 +5,19 @@
 
 ## Что важно
 
-- `manifest.json`: id `dev.afina.email`, version `0.5.5`, `minServerVersion`
+- `manifest.json`: id `dev.afina.email`, version `0.6.0`, `minServerVersion`
   `0.7.12`, entryPoint `dev.afina.modules.email.EntryPoint`.
 - Инструменты: `email.list`, `email.summary`, `email.cleanup`, `email.read`,
-  `email.delete`, `email.untrash`. `email.cleanup` — единственный путь чистки:
-  строит список и показывает подтверждение с кнопками; голосом читается только
-  короткая фраза.
-- Триггеры: `email.summary` («почта», «письма», «непрочитанные письма», «сводка
-  почты») и `email.list` («последние письма»). Фразы только в манифесте.
+  `email.mark_read`, `email.delete`, `email.untrash`. `email.cleanup` — единственный
+  путь чистки: строит список и показывает подтверждение с кнопками; голосом
+  читается только короткая фраза.
+- «Новые письма»: модуль хранит в `ModuleHost.storage` отметку последней
+  проверки и id показанных писем. Gmail-флаг `UNREAD` при этом не меняется:
+  письма остаются непрочитанными в Gmail. `email.mark_read` — только по явной
+  просьбе пользователя.
+- Триггеры: `email.summary` («почта», «сводка почты», «проверь почту», «что
+  нового в почте», «новые письма») и `email.list` («письма», «последние
+  письма»). Фразы только в манифесте.
 - OAuth: `EmailModule` использует `ModuleHost.oauth` (`OAuthService`). Client ID
   и Client Secret задаются в настройках модуля, а не в коде. Redirect URI по
   умолчанию — loopback `http://127.0.0.1:8091/v1/oauth/callback/dev.afina.email`

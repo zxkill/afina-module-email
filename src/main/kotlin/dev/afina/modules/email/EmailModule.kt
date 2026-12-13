@@ -194,9 +194,12 @@ class EmailModule(
             else -> listOf("category:promotions in:inbox" to "реклама")
         }
         val found = LinkedHashMap<String, Pair<Mail, String>>()
+        // For "all" take a slice from every category instead of filling the
+        // whole limit from promotions alone.
+        val perQuery = if (queries.size == 1) limit else (limit + queries.size - 1) / queries.size
         for ((query, label) in queries) {
             if (found.size >= limit) break
-            val page = page(token, query, limit - found.size)
+            val page = page(token, query, minOf(perQuery, limit - found.size))
             for (mail in page.messages) found.putIfAbsent(mail.id, mail to label)
         }
         if (found.isEmpty()) {

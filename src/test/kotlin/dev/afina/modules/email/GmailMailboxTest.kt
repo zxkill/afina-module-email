@@ -1,0 +1,122 @@
+package dev.afina.modules.email
+
+import dev.afina.core.integrations.*
+import dev.afina.core.model.*
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.File
+
+class GmailMailboxTest {
+    private val writes = mutableListOf<String>()
+    private var inbox = listOf("aa", "bb")
+    private val mailbox = object : GmailMailbox() {
+        override fun gmailRequest(token: String, method: String, path: String): JsonObject = buildJsonObject {
+            val id = path.substringAfter("messages/").substringBefore('?').substringBefore('/')
+            when {
+                method == "POST" -> { writes += path; put("id", id) }
+                path.startsWith("labels/") -> { put("messagesTotal", 0); put("messagesUnread", 0) }
+                path.startsWith("messages?") -> {
+                    put("messages", buildJsonArray { inbox.forEach { add(buildJsonObject { put("id", it) }) } })
+                    if (inbox.size == 100) put("nextPageToken", "more")
+                }
+                else -> {
+                    check(id != "unavailable")
+                    put("id", id)
+                    put("payload", buildJsonObject {
+                        put("headers", buildJsonArray {
+                            add(buildJsonObject { put("name", "Subject"); put("value", "Subject " + id.uppercase()) })
+                        })
+                    })
+                }
+            }
+        }
+    }
+
+    private fun call(tool: String, key: String, confirmed: Boolean = false, ids: List<String> = emptyList(),
+                     user: String = "user", direct: Boolean = false, proposalId: String? = null): ToolCallResult {
+        val principal = AuthenticatedPrincipal("phone", user, Role.USER, AuthLevel.USER, "user", Long.MAX_VALUE)
+        val request = CoreRequest(key, key, "session", "phone", principal, null, AuthLevel.USER, user,
+            InputType.AUDIO, "test", timestamp = 0, locale = "ru", timezone = "UTC", origin = "wake",
+            capabilities = emptySet(), executionDeadline = Long.MAX_VALUE, local = true)
+        val args = buildJsonObject {
+            put("category", "ads")
+            if (proposalId != null) put("proposalId", proposalId)
+            if (ids.isNotEmpty()) put("ids", JsonArray(ids.map { JsonPrimitive(it) }))
+        }
+        return mailbox.execute("fake", user, ToolCallContext(key, principal, user, "phone", request.takeUnless { direct },
+            "session", args, confirmed = confirmed), tool)
+    }
+
+    @Test fun listAndSpecificDeletion() {
+        val list = call("email.list", "list")
+        assertTrue(list.displayText!!.contains("1. неизвестный — Subject AA"))
+        assertFalse(list.displayText!!.contains("id="))
+        assertFalse(list.text.contains("Subject"))
+        assertTrue(list.modelText!!.contains("1. [id=aa]"))
+        val ids = listOf("aa")
+        assertFalse(call("email.delete", "one", true, ids).ok)
+        val pending = call("email.delete", "one", ids = ids)
+        assertTrue(pending.needsConfirmation)
+        assertTrue("Subject AA" in pending.confirmationPrompt!!)
+        assertFalse("id=aa" in pending.confirmationPrompt!!)
+        assertTrue("1. [id=aa]" in pending.modelText!!)
+        assertFalse(call("email.delete", "one", true, listOf("bb")).ok)
+        assertFalse(call("email.delete", "one", true, ids, "other").ok)
+        assertTrue(writes.isEmpty())
+        assertTrue(call("email.delete", "one", true, ids).ok)
+        assertFalse(call("email.delete", "one", true, ids).ok)
+        assertEquals(listOf("messages/aa/trash"), writes)
+    }
+
+    @Test fun concurrentPreviewsNeverTradeTargets() {
+        assertTrue(call("email.cleanup", "A").needsConfirmation)
+        inbox = listOf("cc")
+        assertTrue(call("email.cleanup", "B").needsConfirmation)
+        assertFalse(call("email.cleanup", "A").ok)
+        assertTrue(writes.isEmpty())
+        assertTrue(call("email.cleanup", "A", true).ok)
+        assertEquals(listOf("messages/aa/trash", "messages/bb/trash"), writes)
+        assertTrue(call("email.cleanup", "B", true).ok)
+        assertEquals("messages/cc/trash", writes.last())
+    }
+
+    @Test fun incompletePreviewCannotBeConfirmed() {
+        val ids = listOf("aa", "unavailable")
+        assertFalse(call("email.delete", "one", ids = ids).needsConfirmation)
+        assertFalse(call("email.delete", "one", true, ids).ok)
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun directAndDialogApprovalsAreSeparate() {
+        assertTrue(call("email.cleanup", "dialog").needsConfirmation)
+        assertFalse(call("email.cleanup", "direct", true, direct = true, proposalId = "dialog").ok)
+        val direct = call("email.cleanup", "first", direct = true)
+        val id = direct.data!!.jsonObject.getValue("proposalId").jsonPrimitive.content
+        assertFalse(call("email.cleanup", id, true).ok)
+        assertTrue(writes.isEmpty())
+        assertTrue(call("email.cleanup", "second", true, direct = true, proposalId = id).ok)
+        assertEquals(listOf("messages/aa/trash", "messages/bb/trash"), writes)
+    }
+
+    @Test fun countMatchesPageSize() {
+        inbox = List(100) { it.toString() }
+        assertTrue(call("email.summary", "summary").text.contains("100+"))
+    }
+
+    @Test fun proposalExpires() {
+        var now = 0L
+        val proposals = MailProposals { now }
+        assertTrue(proposals.prepare("u", "A", "email.cleanup", listOf("aa")))
+        now += 120_000
+        assertNull(proposals.consume("u", "A", "email.cleanup", emptyList()))
+    }
+
+    @Test fun manifestUsesExactCommands() {
+        val module = ModuleManifests.parse(File("manifest.json").readText())
+        val validated = ModuleManifests.validate(module.copy(dexSha256 = "0".repeat(64)))
+        assertTrue(validated.errors.toString(), validated.ok)
+        assertTrue(module.triggers.all { it.match == "exact" })
+        assertFalse(module.triggers.any { "покажи рекламу" in it.phrases })
+    }
+}

@@ -8,29 +8,13 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
 
-/**
- * First-party Gmail module (Google first). Reading, summary, review and trash
- * only: sending mail is explicitly out of scope (ТЗ §16.4).
- *
- * Deletion is two-step by design: `email.review` builds a proposal and only
- * `email.delete_proposed` moves that exact list to Trash. The core asks for
- * confirmation before the second call, so the model cannot delete on its own.
- */
+/** Gmail reads and reversible changes. A preview is scoped to one owner and request. */
 class EmailModule(
     private val oauth: OAuthService,
     override val manifest: ModuleManifest,
 ) : BuiltinModule {
-
-    private data class Proposal(
-        val id: String,
-        val ids: List<String>,
-        val label: String,
-        val createdAt: Long,
-    )
-
-    private val proposals = ConcurrentHashMap<String, Proposal>()
+    private val mailbox = GmailMailbox()
 
     override suspend fun authorize(context: ToolCallContext, tool: ToolManifest): PermissionDecision? {
         val userId = context.userId ?: return PermissionDecision(false, false, "user_required")
@@ -46,16 +30,24 @@ class EmailModule(
         if (!token.ok) {
             return ToolCallResult.failure(token.errorCode ?: "unauthorized", token.message ?: "Нет доступа к Gmail.")
         }
+        return mailbox.execute(token.token!!, userId, context, tool.name)
+    }
+
+    override suspend fun health(): ToolCallResult = ToolCallResult(true, "Gmail API")
+}
+
+/** The transport is replaceable in tests without real OAuth credentials or mailbox access. */
+internal open class GmailMailbox {
+    private val proposals = MailProposals()
+
+    fun execute(token: String, userId: String, context: ToolCallContext, tool: String): ToolCallResult {
         return try {
-            when (tool.name) {
-                "email.list" -> list(token.token!!, context.args)
-                "email.summary" -> summary(token.token!!)
-                "email.review" -> review(token.token!!, context.args, userId)
-                "email.cleanup" -> cleanup(token.token!!, context.args, userId, context.confirmed)
-                "email.read" -> read(token.token!!, context.args)
-                "email.delete" -> delete(token.token!!, context.args, context.confirmed)
-                "email.untrash" -> trash(token.token!!, context.args, undo = true)
-                "email.delete_proposed" -> deleteProposed(token.token!!, context.args, userId)
+            when (tool) {
+                "email.list" -> list(token, context.args)
+                "email.summary" -> summary(token)
+                "email.cleanup", "email.delete" -> removal(token, context, tool, userId)
+                "email.read" -> read(token, context.args)
+                "email.untrash" -> trash(token, context.args.arrayArg("ids"), undo = true)
                 else -> ToolCallResult.failure("unknown_tool", "Неизвестный инструмент почты.")
             }
         } catch (e: java.util.concurrent.CancellationException) {
@@ -70,21 +62,14 @@ class EmailModule(
         }
     }
 
-    override suspend fun health(): ToolCallResult = ToolCallResult(true, "Gmail API")
-
     // ------------------------------------------------------------------ reading
 
     private fun list(token: String, args: JsonObject): ToolCallResult {
         val limit = (args.intArg("limit") ?: 8).coerceIn(1, 20)
         val query = args.stringArg("query")?.trim().orEmpty()
         val messages = messageList(token, query, limit)
-        val text = if (messages.isEmpty()) "Писем не найдено." else messages.joinToString("\n") { m ->
-            "— ${m.from.ifBlank { "неизвестный" }}: ${m.subject.ifBlank { "(без темы)" } } (${m.date.take(16)})"
-        }
-        // The model needs ids to call email.delete; the user must not see them.
-        val modelText = messages.joinToString("\n") { m ->
-            "— ${m.from.ifBlank { "неизвестный" }}: ${m.subject.ifBlank { "(без темы)" } } (${m.date.take(16)}) [id=${m.id}]"
-        }
+        if (messages.isEmpty()) return ToolCallResult(true, "Писем не найдено.", buildJsonObject { put("count", 0) })
+        val text = "Найдено писем: ${messages.size}. Список на экране."
         return ToolCallResult(true, text, buildJsonObject {
             put("count", messages.size)
             put("messages", buildJsonArray {
@@ -95,18 +80,21 @@ class EmailModule(
                     })
                 }
             })
-        }, modelText = modelText)
+        }, displayText = numbered(messages), modelText = "Список на экране:\n" + numbered(messages, withIds = true))
     }
 
-    /**
-     * Short, honest summary: unread volume, important mail and category counts.
-     * Category counts let the user say "удали рекламу" without guessing.
-     */
+    private fun numbered(messages: List<Mail>, withIds: Boolean = false): String =
+        messages.mapIndexed { index, mail ->
+            val id = if (withIds) "[id=${mail.id}] " else ""
+            val from = mail.from.ifBlank { "неизвестный" }.take(100)
+            val subject = mail.subject.ifBlank { "(без темы)" }.take(200)
+            "${index + 1}. $id$from — $subject (${mail.date.take(16)})"
+        }.joinToString("\n")
+
     private data class LabelInfo(val unread: Int, val total: Int)
 
     private fun labelInfo(token: String, id: String): LabelInfo {
-        val root = runCatching { gmailRequest(token, "GET", "labels/${enc(id)}") }.getOrNull()
-            ?: return LabelInfo(0, 0)
+        val root = gmailRequest(token, "GET", "labels/${enc(id)}")
         return LabelInfo(
             unread = root["messagesUnread"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
             total = root["messagesTotal"]?.jsonPrimitive?.contentOrNull?.toIntOrNull() ?: 0,
@@ -153,9 +141,6 @@ class EmailModule(
                 append(top.take(3).joinToString("; ") { "${it.from}: ${it.subject}" })
                 append(".")
             }
-            if (ads > 0 || spamLabel.total > 0) {
-                append(" Скажите «покажи рекламу» или «покажи спам» — предложу список на удаление.")
-            }
         }
         return ToolCallResult(true, text, buildJsonObject {
             put("unread", unreadCount.value); put("important", important)
@@ -164,10 +149,10 @@ class EmailModule(
             put("latest", buildJsonArray {
                 top.forEach { add(buildJsonObject { put("id", it.id); put("subject", it.subject) }) }
             })
-        })
+        }, modelText = "$text\n" + numbered(top, withIds = true))
     }
 
-    private fun countText(count: Count): String = if (count.capped) "500+" else count.value.toString()
+    private fun countText(count: Count): String = count.value.toString() + if (count.capped) "+" else ""
 
     private fun read(token: String, args: JsonObject): ToolCallResult {
         val id = args.stringArg("id")?.trim().orEmpty()
@@ -181,205 +166,98 @@ class EmailModule(
         }
         return ToolCallResult(true, text, buildJsonObject {
             put("id", message.id); put("from", message.from); put("subject", message.subject)
-        })
+        }, modelText = "[id=${message.id}]\n$text")
     }
 
     // ------------------------------------------------------ cleanup proposals
 
-    /**
-     * Read-only list of likely clutter. Gmail categories are the best signal:
-     * ads live in Promotions, newsletters usually carry them too, spam is a
-     * label. The result is kept as a proposal for `email.delete_proposed`.
-     */
-    private data class BuiltProposal(
-        val entries: List<Pair<Mail, String>>,
-        val ids: List<String>,
-        val labels: String,
-        val proposalId: String,
-    )
-
-    private fun buildProposal(token: String, args: JsonObject, userId: String): BuiltProposal {
-        val category = (args.stringArg("category") ?: "ads").trim().lowercase()
+    private fun candidates(token: String, args: JsonObject): List<Mail> {
+        val category = (args.stringArg("category") ?: "all").trim().lowercase()
         val limit = (args.intArg("limit") ?: 10).coerceIn(1, 20)
         val queries = when (category) {
-            "spam" -> listOf("in:spam" to "спам")
-            "social" -> listOf("category:social in:inbox" to "соцсети")
-            "updates" -> listOf("category:updates in:inbox" to "уведомления")
-            "forums" -> listOf("category:forums in:inbox" to "форумы")
-            "old" -> listOf("older_than:90d in:inbox -is:starred" to "старые письма")
-            "all" -> listOf(
-                "category:promotions in:inbox" to "реклама",
-                "category:social in:inbox" to "соцсети",
-                "category:updates in:inbox" to "уведомления",
-                "in:spam" to "спам",
-            )
-            else -> listOf("category:promotions in:inbox" to "реклама")
+            "spam" -> listOf("in:spam")
+            "social" -> listOf("category:social in:inbox")
+            "updates" -> listOf("category:updates in:inbox")
+            "forums" -> listOf("category:forums in:inbox")
+            "old" -> listOf("older_than:90d in:inbox -is:starred")
+            "all" -> listOf("category:promotions in:inbox", "category:social in:inbox", "category:updates in:inbox", "in:spam")
+            else -> listOf("category:promotions in:inbox")
         }
-        val found = LinkedHashMap<String, Pair<Mail, String>>()
+        val found = LinkedHashMap<String, Mail>()
         // For "all" take a slice from every category instead of filling the
         // whole limit from promotions alone.
         val perQuery = if (queries.size == 1) limit else (limit + queries.size - 1) / queries.size
-        for ((query, label) in queries) {
+        for (query in queries) {
             if (found.size >= limit) break
             val page = page(token, query, minOf(perQuery, limit - found.size))
-            for (mail in page.messages) found.putIfAbsent(mail.id, mail to label)
+            for (mail in page.messages) found.putIfAbsent(mail.id, mail)
         }
-        if (found.isEmpty()) return BuiltProposal(emptyList(), emptyList(), "", "")
-        val entries = found.values.take(limit)
-        val ids = entries.map { it.first.id }
-        val labels = entries.map { it.second }.distinct().joinToString(", ")
-        pruneProposals()
-        val proposalId = "mail_" + System.nanoTime().toString(36)
-        proposals[userId] = Proposal(proposalId, ids, labels, System.currentTimeMillis())
-        return BuiltProposal(entries, ids, labels, proposalId)
+        return found.values.take(limit)
     }
 
-    private fun proposalText(built: BuiltProposal, header: String): String = buildString {
-        append(header)
-        built.entries.forEachIndexed { index, (mail, _) ->
-            append("\n")
-            append(index + 1)
-            append(". ")
-            append(mail.from.ifBlank { "неизвестный" })
-            append(" — ")
-            append(mail.subject.ifBlank { "(без темы)" })
-            append(" (")
-            append(mail.date.take(16))
-            append(")")
+    private fun removal(token: String, context: ToolCallContext, tool: String, user: String): ToolCallResult {
+        val args = context.args
+        val ids = args.arrayArg("ids").distinct()
+        val requestId = context.request?.requestId
+        val proposalId = requestId ?: if (context.confirmed) {
+            args.stringArg("proposalId").orEmpty()
+        } else java.util.UUID.randomUUID().toString()
+        // A direct API call must never consume a pending chat or voice action.
+        val key = if (requestId == null) "direct:$proposalId" else "dialog:$requestId"
+        if (context.confirmed) {
+            val approved = proposals.consume(user, key, tool, ids)
+                ?: return ToolCallResult.failure("proposal_expired", "Список изменился или устарел. Запросите новый список.")
+            return trash(token, approved, undo = false)
         }
-    }
-
-    /**
-     * Read-only list of likely clutter. The voice gets a short phrase and the
-     * chat gets the long list via displayText.
-     */
-    private fun review(token: String, args: JsonObject, userId: String): ToolCallResult {
-        val built = buildProposal(token, args, userId)
-        if (built.entries.isEmpty()) {
-            return ToolCallResult(true, "Ничего для удаления не нашлось.", buildJsonObject { put("count", 0) })
+        val mails = if (tool == "email.cleanup") {
+            candidates(token, args)
+        } else {
+            if (ids.size !in 1..20) return ToolCallResult.failure("invalid_args", "Выберите от 1 до 20 писем.")
+            // A partial preview cannot authorize deletion of the missing messages.
+            ids.map { id -> fetchMessage(token, id, full = false).also { require(it.id == id) } }
         }
-        val display = proposalText(
-            built,
-            "Кандидаты на удаление (${built.labels}): ${built.entries.size}.",
-        ) + "\n\nНичего не удалено. Скажите «удаляй» — покажу подтверждение."
-        val speech = "Нашёл ${built.entries.size} писем (${built.labels}). Список на экране."
-        return ToolCallResult(true, speech, buildJsonObject {
-            put("count", built.entries.size)
-            put("category", args.stringArg("category") ?: "ads")
-            put("proposalId", built.proposalId)
-            put("ids", buildJsonArray { built.ids.forEach { add(JsonPrimitive(it)) } })
-        }, displayText = display)
-    }
-
-    /**
-     * Builds the same list and asks for confirmation right away: the core shows
-     * [ToolCallResult.confirmationPrompt] in a scrollable dialog with
-     * «Подтвердить»/«Отмена», and the voice reads only [text]. On approval the
-     * tool runs with confirmed=true and trashes exactly that proposal.
-     */
-    private fun cleanup(token: String, args: JsonObject, userId: String, confirmed: Boolean): ToolCallResult {
-        if (confirmed) return deleteProposed(token, args, userId)
-        val built = buildProposal(token, args, userId)
-        if (built.entries.isEmpty()) {
-            return ToolCallResult(true, "Ничего для удаления не нашлось.", buildJsonObject { put("count", 0) })
+        if (mails.isEmpty()) return ToolCallResult(true, "Ничего для удаления не нашлось.")
+        if (!proposals.prepare(user, key, tool, mails.map { it.id })) {
+            return ToolCallResult.failure("proposal_pending", "По этому запросу уже есть список для подтверждения.")
         }
-        val prompt = proposalText(
-            built,
-            "Удалить в Корзину ${built.entries.size} писем (${built.labels})?",
-        ) + "\n\n«Подтвердить» — удалить, «Отмена» — оставить."
+        val prompt = "Переместить в Корзину? Писем: ${mails.size}.\n${numbered(mails)}"
         return ToolCallResult(
             ok = false,
-            text = "Нашёл ${built.entries.size} писем. Подтвердите удаление на экране.",
+            text = "К удалению выбрано писем: ${mails.size}. Подтвердите или отмените действие.",
             data = buildJsonObject {
-                put("count", built.entries.size)
-                put("proposalId", built.proposalId)
-                put("ids", buildJsonArray { built.ids.forEach { add(JsonPrimitive(it)) } })
+                put("count", mails.size)
+                if (requestId == null) put("proposalId", proposalId)
             },
             displayText = prompt,
+            modelText = "Предложено перемещение в Корзину. Пока ничего не изменено.\n" + numbered(mails, withIds = true),
             needsConfirmation = true,
             confirmationPrompt = prompt,
         )
     }
 
-    /** Trashes exactly the last reviewed list; never accepts model-invented ids. */
-    private fun deleteProposed(token: String, args: JsonObject, userId: String): ToolCallResult {
-        pruneProposals()
-        val requested = args.stringArg("proposalId")?.trim()
-        val proposal = proposals[userId]?.takeIf { requested.isNullOrBlank() || it.id == requested }
-            ?: return ToolCallResult.failure(
-                "invalid_args",
-                "Сначала покажите список через email.review, затем подтвердите удаление.",
-            )
-        val done = mutableListOf<String>()
-        for (id in proposal.ids) {
-            val result = gmailRequest(token, "POST", "messages/${enc(id)}/trash")
-            if (result.containsKey("id") || result.containsKey("labelIds")) done.add(id)
-        }
-        proposals.remove(userId)
-        if (done.isEmpty()) return ToolCallResult.failure("partial_change", "Gmail не убрал письма. Обновите список.")
-        val text = if (done.size == proposal.ids.size) {
-            "Убрал в Корзину: ${done.size}. Вернуть можно словом «восстанови»."
-        } else {
-            "Убрал в Корзину: ${done.size} из ${proposal.ids.size}. Часть писем не изменилась."
-        }
-        return ToolCallResult(true, text, buildJsonObject {
-            put("count", done.size)
-            put("ids", buildJsonArray { done.forEach { add(JsonPrimitive(it)) } })
-        })
-    }
-
-    /** Confirms the exact messages first, then trashes them. */
-    private fun delete(token: String, args: JsonObject, confirmed: Boolean): ToolCallResult {
-        val ids = args.arrayArg("ids")
-        if (ids.isEmpty()) return ToolCallResult.failure("invalid_args", "Не указаны письма.")
-        if (ids.size > 20) return ToolCallResult.failure("invalid_args", "Выберите до 20 писем.")
-        if (!confirmed) {
-            val previews = ids.mapNotNull { runCatching { fetchMessage(token, it, full = false) }.getOrNull() }
-            val prompt = buildString {
-                append("Удалить в Корзину ${ids.size} ${if (ids.size == 1) "письмо" else "писем"}?")
-                previews.forEach { mail ->
-                    append("\n")
-                    append(mail.from.ifBlank { "неизвестный" })
-                    append(" — ")
-                    append(mail.subject.ifBlank { "(без темы)" })
-                }
-                append("\n\n«Подтвердить» — удалить, «Отмена» — оставить.")
-            }
-            return ToolCallResult(
-                ok = false,
-                text = "Удалить ${ids.size} ${if (ids.size == 1) "письмо" else "писем"}? Подтвердите на экране.",
-                displayText = prompt,
-                needsConfirmation = true,
-                confirmationPrompt = prompt,
-            )
-        }
-        return trash(token, args, undo = false)
-    }
-
-    private fun trash(token: String, args: JsonObject, undo: Boolean): ToolCallResult {
-        val ids = args.arrayArg("ids")
-        if (ids.isEmpty()) return ToolCallResult.failure("invalid_args", "Не указаны письма.")
-        if (ids.size > 20) return ToolCallResult.failure("invalid_args", "Выберите до 20 писем.")
+    private fun trash(token: String, ids: List<String>, undo: Boolean): ToolCallResult {
+        if (ids.size !in 1..20) return ToolCallResult.failure("invalid_args", "Выберите от 1 до 20 писем.")
         val action = if (undo) "untrash" else "trash"
-        var count = 0
         val done = mutableListOf<String>()
         for (id in ids) {
-            val result = gmailRequest(token, "POST", "messages/${enc(id)}/$action")
-            if (result.containsKey("id") || result.containsKey("labelIds")) {
-                count++
-                done.add(id)
+            val result = try {
+                gmailRequest(token, "POST", "messages/${enc(id)}/$action")
+            } catch (e: java.util.concurrent.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (done.isEmpty()) throw e
+                break
             }
+            if (result.stringArg("id") != id) break
+            done.add(id)
         }
-        if (count != ids.size) return ToolCallResult.failure("partial_change", "Изменены не все письма. Обновите список.")
-        val text = if (undo) "Возвращено писем: $count." else "Удалено в Корзину: $count. Undo доступен."
+        val count = done.size
+        if (count != ids.size) return ToolCallResult.failure("partial_change",
+            "Gmail подтвердил изменение $count из ${ids.size} писем. Проверьте ящик перед повтором.")
+        val text = if (undo) "Возвращено писем: $count." else "Перемещено в Корзину: $count."
         return ToolCallResult(true, text, buildJsonObject {
             put("count", count); put("ids", buildJsonArray { done.forEach { add(JsonPrimitive(it)) } })
-        })
-    }
-
-    private fun pruneProposals() {
-        val cutoff = System.currentTimeMillis() - 10 * 60_000
-        proposals.entries.removeIf { it.value.createdAt < cutoff }
+        }, modelText = "$text\n" + done.mapIndexed { index, id -> "${index + 1}. [id=$id]" }.joinToString("\n"))
     }
 
     // ------------------------------------------------------------ Gmail access
@@ -401,13 +279,14 @@ class EmailModule(
     private fun count(token: String, query: String): Count {
         val root = gmailRequest(token, "GET", "messages?maxResults=100&q=${enc(query)}")
         val size = (root["messages"] as? JsonArray)?.size ?: 0
-        return Count(size, size >= 100)
+        return Count(size, !root["nextPageToken"]?.jsonPrimitive?.contentOrNull.isNullOrBlank())
     }
 
     private fun page(token: String, query: String, limit: Int): Page {
         val suffix = buildString {
             append("messages?maxResults=").append(limit.coerceIn(1, 20))
             if (query.isNotBlank()) append("&q=").append(enc(query))
+            if ("in:spam" in query || "in:trash" in query) append("&includeSpamTrash=true")
         }
         val root = gmailRequest(token, "GET", suffix)
         val ids = (root["messages"] as? JsonArray)
@@ -433,7 +312,7 @@ class EmailModule(
         val headers = (payload?.get("headers") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
         fun header(name: String): String = headers.firstOrNull {
             it["name"]?.jsonPrimitive?.contentOrNull.equals(name, ignoreCase = true)
-        }?.get("value")?.jsonPrimitive?.contentOrNull.orEmpty()
+        }?.get("value")?.jsonPrimitive?.contentOrNull.orEmpty().replace('\n', ' ').replace('\r', ' ')
         val labels = (root["labelIds"] as? JsonArray)?.mapNotNull { it.jsonPrimitive.contentOrNull }.orEmpty()
         val body = if (full) extractBody(payload) else ""
         return Mail(
@@ -489,7 +368,7 @@ class EmailModule(
 
     private class GmailHttpError(val status: Int, val detail: String) : Exception()
 
-    private fun gmailRequest(token: String, method: String, path: String): JsonObject {
+    protected open fun gmailRequest(token: String, method: String, path: String): JsonObject {
         val url = URL("https://gmail.googleapis.com/gmail/v1/users/me/$path")
         val conn = url.openConnection(Proxy.NO_PROXY) as HttpURLConnection
         try {

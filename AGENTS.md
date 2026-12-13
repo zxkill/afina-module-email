@@ -32,7 +32,10 @@
 ## Документация
 
 1. `README.md` этого репозитория.
-2. `afina-core/docs/MODULE_CONTRACT.md` — полный контракт разработки модулей.
+2. `afina-core/docs/MODULE_CONTRACT.md` — полный контракт разработки модулей;
+   раздел 8 — правила инструментов для агента, состояния и чек-лист. Этот модуль
+   стоит читать как пример: `text`/`displayText`/`modelText`, подтверждение по
+   proposal id, локальная отметка «показано» без изменения Gmail `UNREAD`.
 3. `afina-core/docs/INTEGRATIONS.md` — каталог, OAuth, установка, подпись.
 4. `afina-core/docs/CORE_INDEPENDENCE.md` — границы модулей.
 5. `afina-core/source/android/app/src/main/java/dev/afina/core/integrations/OAuthService.kt`

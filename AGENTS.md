@@ -5,15 +5,18 @@
 
 ## Что важно
 
-- `manifest.json`: id `dev.afina.email`, version `0.2.2`, `minServerVersion`
-  `0.6.12`, entryPoint `dev.afina.modules.email.EntryPoint`.
+- `manifest.json`: id `dev.afina.email`, version `0.2.4`, `minServerVersion`
+  `0.7.1`, entryPoint `dev.afina.modules.email.EntryPoint`.
 - Инструменты: `email.list`, `email.summary`, `email.read`, `email.delete`,
   `email.untrash`.
 - Триггеры: `email.summary` («почта», «письма», «непрочитанные письма», «сводка
   почты») и `email.list` («последние письма»). Фразы только в манифесте.
-- OAuth: `EmailModule` использует `ModuleHost.oauth` (`OAuthService`). Client ID,
-  Client Secret и HTTPS Redirect URI задаются в настройках модуля, а не в коде.
-  Токены хранятся ядром в зашифрованном виде; в Git их быть не должно.
+- OAuth: `EmailModule` использует `ModuleHost.oauth` (`OAuthService`). Client ID
+  и Client Secret задаются в настройках модуля, а не в коде. Redirect URI по
+  умолчанию — loopback `http://127.0.0.1:8091/v1/oauth/callback/dev.afina.email`
+  (RFC 8252), поэтому Google-клиент создаётся типа **Desktop app**, а публичный
+  HTTPS-адрес не нужен. Токены хранятся ядром в зашифрованном виде; в Git их
+  быть не должно.
 - Без авторизации инструменты возвращают «Недостаточно прав» — это ожидаемо.
   OAuth-подключение выполняется из панели: «Возможности → Интеграции → Почта».
 - Не добавляй почтовые фразы, таблицы или сервисы в ядро.

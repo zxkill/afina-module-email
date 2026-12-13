@@ -3,12 +3,12 @@
   "apiVersion": 1,
   "id": "dev.afina.email",
   "name": "Почта",
-  "version": "0.2.2",
+  "version": "0.2.4",
   "author": "Afina Core",
   "description": "Сводка и поиск Gmail с отдельным подключением OAuth.",
   "type": "dex",
   "category": "email",
-  "minServerVersion": "0.6.12",
+  "minServerVersion": "0.7.1",
   "official": true,
   "defaultEnabled": false,
   "permissions": [
@@ -92,7 +92,7 @@
       "name": "email.untrash",
       "description": "Восстановить письма из Корзины.",
       "timeoutMs": 20000,
-      "permissions": [],
+      "permissions": ["email.delete"],
       "confirmation": "never",
       "args": {
         "type": "object",
@@ -130,30 +130,18 @@
   },
   "settings": {
     "type": "object",
+    "description": "Создайте в Google Cloud Console OAuth-клиент типа Desktop app. Redirect URI указывать не нужно: вход вернётся в Афину на этом же телефоне. В APIs & Services → Library включите Gmail API. Client ID и Client Secret хранятся только на устройстве.",
     "properties": {
-      "provider": {
-        "type": "string",
-        "title": "Провайдер",
-        "enum": [
-          "gmail"
-        ]
-      },
-      "address": {
-        "type": "string",
-        "title": "Адрес почты"
-      },
       "clientId": {
         "type": "string",
-        "title": "Google OAuth Client ID"
+        "title": "Google OAuth Client ID",
+        "description": "console.cloud.google.com → APIs & Services → Credentials → Create credentials → OAuth client ID → Desktop app. Скопируйте Client ID."
       },
       "clientSecret": {
         "type": "string",
         "title": "Google OAuth Client Secret",
-        "format": "password"
-      },
-      "redirectUri": {
-        "type": "string",
-        "title": "Публичный HTTPS Redirect URI"
+        "format": "password",
+        "description": "Client Secret того же клиента (показывается рядом с Client ID). Хранится зашифрованно."
       }
     }
   },

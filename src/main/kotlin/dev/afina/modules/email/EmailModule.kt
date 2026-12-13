@@ -41,8 +41,13 @@ class EmailModule(
                 "email.untrash" -> trash(token.token!!, context.args, undo = true)
                 else -> ToolCallResult.failure("unknown_tool", "Неизвестный инструмент почты.")
             }
-        } catch (e: Throwable) {
-            ToolCallResult.failure("module_error", (e.message ?: e.javaClass.simpleName).take(300))
+        } catch (e: java.util.concurrent.CancellationException) {
+            throw e
+        } catch (e: GmailHttpError) {
+            if (e.status == 401) ToolCallResult.failure("unauthorized", "Подключите аккаунт Google заново.")
+            else ToolCallResult.failure("gmail_http_error", "Gmail не выполнил запрос (HTTP ${e.status}): ${e.detail}")
+        } catch (_: Exception) {
+            ToolCallResult.failure("module_error", "Не удалось получить ответ Gmail. Проверьте соединение и обновите список.")
         }
     }
 
@@ -52,8 +57,7 @@ class EmailModule(
         val limit = (args.intArg("limit") ?: 8).coerceIn(1, 20)
         val query = args.stringArg("query")?.trim().orEmpty()
         val messages = messageList(token, query, limit)
-        if (messages.isEmpty()) return ToolCallResult(true, "Писем не найдено.")
-        val text = messages.joinToString("\n") { m ->
+        val text = if (messages.isEmpty()) "Писем не найдено." else messages.joinToString("\n") { m ->
             "— ${m.from.ifBlank { "неизвестный" }}: ${m.subject.ifBlank { "(без темы)" } } (${m.date.take(16)})"
         }
         return ToolCallResult(true, text, buildJsonObject {
@@ -96,7 +100,6 @@ class EmailModule(
         val id = args.stringArg("id")?.trim().orEmpty()
         if (id.isBlank()) return ToolCallResult.failure("invalid_args", "Не указан id письма.")
         val message = fetchMessage(token, id, full = true)
-            ?: return ToolCallResult.failure("module_error", "Письмо не найдено.")
         val text = buildString {
             append("От: ${message.from}\n")
             append("Тема: ${message.subject}\n")
@@ -114,12 +117,14 @@ class EmailModule(
             ?.filter { it.isNotBlank() }
             .orEmpty()
         if (ids.isEmpty()) return ToolCallResult.failure("invalid_args", "Не указаны письма.")
+        if (ids.size > 20) return ToolCallResult.failure("invalid_args", "Выберите до 20 писем.")
         val action = if (undo) "untrash" else "trash"
         var count = 0
-        for (id in ids.take(20)) {
-            val result = gmailRequest(token, "POST", "messages/${enc(id)}/$action") ?: continue
+        for (id in ids) {
+            val result = gmailRequest(token, "POST", "messages/${enc(id)}/$action")
             if (result.containsKey("id") || result.containsKey("labelIds")) count++
         }
+        if (count != ids.size) return ToolCallResult.failure("partial_change", "Изменены не все письма. Обновите список.")
         val text = if (undo) "Возвращено писем: $count." else "Удалено в Корзину: $count. Undo доступен."
         return ToolCallResult(true, text, buildJsonObject {
             put("count", count); put("ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
@@ -141,20 +146,20 @@ class EmailModule(
             append("messages?maxResults=").append(limit)
             if (query.isNotBlank()) append("&q=").append(enc(query))
         }
-        val root = gmailRequest(token, "GET", suffix) ?: return emptyList()
+        val root = gmailRequest(token, "GET", suffix)
         val ids = (root["messages"] as? JsonArray)
             ?.mapNotNull { (it as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull }
             .orEmpty()
-        return ids.mapNotNull { fetchMessage(token, it, full = false) }
+        return ids.map { fetchMessage(token, it, full = false) }
     }
 
-    private fun fetchMessage(token: String, id: String, full: Boolean): Mail? {
+    private fun fetchMessage(token: String, id: String, full: Boolean): Mail {
         val format = if (full) "full" else "metadata"
         val path = buildString {
             append("messages/").append(enc(id)).append("?format=").append(format)
             if (!full) append("&metadataHeaders=From&metadataHeaders=Subject&metadataHeaders=Date")
         }
-        val root = gmailRequest(token, "GET", path) ?: return null
+        val root = gmailRequest(token, "GET", path)
         val payload = root["payload"] as? JsonObject
         val headers = (payload?.get("headers") as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
         fun header(name: String): String = headers.firstOrNull {
@@ -212,22 +217,40 @@ class EmailModule(
             .trim()
     }
 
-    private fun gmailRequest(token: String, method: String, path: String): JsonObject? {
+    private class GmailHttpError(val status: Int, val detail: String) : Exception()
+
+    private fun gmailRequest(token: String, method: String, path: String): JsonObject {
         val url = URL("https://gmail.googleapis.com/gmail/v1/users/me/$path")
         val conn = url.openConnection(Proxy.NO_PROXY) as HttpURLConnection
-        conn.requestMethod = method
-        conn.connectTimeout = 10_000
-        conn.readTimeout = 20_000
-        conn.setRequestProperty("Authorization", "Bearer $token")
-        conn.setRequestProperty("Accept", "application/json")
-        if (method == "POST") {
-            conn.doOutput = true
-            conn.setRequestProperty("Content-Length", "0")
-            conn.outputStream.use { }
+        try {
+            conn.requestMethod = method
+            conn.connectTimeout = 10_000
+            conn.readTimeout = 20_000
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.setRequestProperty("Accept", "application/json")
+            if (method == "POST") {
+                conn.doOutput = true
+                conn.setRequestProperty("Content-Length", "0")
+                conn.outputStream.use { }
+            }
+            val status = conn.responseCode
+            val stream = if (status in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (status !in 200..299) throw GmailHttpError(status, gmailError(text))
+            return ModuleManifests.json.parseToJsonElement(text).jsonObject
+        } finally {
+            conn.disconnect()
         }
-        val stream = if (conn.responseCode in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-        return runCatching { ModuleManifests.json.parseToJsonElement(text) as? JsonObject }.getOrNull()
+    }
+
+    /** Short, token-free reason from Google's error body for the user-facing message. */
+    private fun gmailError(raw: String): String {
+        val message = runCatching {
+            val root = ModuleManifests.json.parseToJsonElement(raw).jsonObject
+            (root["error"] as? JsonObject)?.get("message")?.jsonPrimitive?.contentOrNull
+                ?: root["error"]?.jsonPrimitive?.contentOrNull
+        }.getOrNull()
+        return (message ?: raw.ifBlank { "нет ответа" }).take(220)
     }
 
     private fun enc(value: String): String = URLEncoder.encode(value, "UTF-8")

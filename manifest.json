@@ -3,12 +3,12 @@
   "apiVersion": 1,
   "id": "dev.afina.email",
   "name": "Почта",
-  "version": "0.2.4",
+  "version": "0.3.0",
   "author": "Afina Core",
-  "description": "Сводка и поиск Gmail с отдельным подключением OAuth.",
+  "description": "Сводка, поиск и умная чистка Gmail: реклама, спам, соцсети и старые письма с подтверждением.",
   "type": "dex",
   "category": "email",
-  "minServerVersion": "0.7.1",
+  "minServerVersion": "0.7.2",
   "official": true,
   "defaultEnabled": false,
   "permissions": [
@@ -19,7 +19,7 @@
   "tools": [
     {
       "name": "email.list",
-      "description": "Поиск и последние письма.",
+      "description": "Последние письма или поиск по запросу Gmail (например, «от банка», «договор», «доставка»).",
       "timeoutMs": 20000,
       "permissions": [],
       "confirmation": "never",
@@ -27,12 +27,14 @@
         "type": "object",
         "properties": {
           "query": {
-            "type": "string"
+            "type": "string",
+            "description": "Поисковый запрос Gmail; пусто — последние письма."
           },
           "limit": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 20
+            "maximum": 20,
+            "description": "Сколько писем вернуть (по умолчанию 8)."
           }
         },
         "required": []
@@ -40,14 +42,38 @@
     },
     {
       "name": "email.summary",
-      "description": "Сводка непрочитанных писем.",
+      "description": "Краткая сводка почты: сколько непрочитанных, важные письма и количество рекламы, соцсетей, уведомлений и спама. Вызывайте на «проверь почту», «что нового», «сводка».",
       "timeoutMs": 20000,
       "permissions": [],
       "confirmation": "never"
     },
     {
+      "name": "email.review",
+      "description": "Показывает кандидатов на удаление и ничего не удаляет. Сначала вызывайте этот инструмент, покажите пользователю список с отправителями и темами и дождитесь явного согласия; удаляйте только следующим шагом через email.delete_proposed.",
+      "timeoutMs": 30000,
+      "permissions": [],
+      "confirmation": "never",
+      "args": {
+        "type": "object",
+        "properties": {
+          "category": {
+            "type": "string",
+            "enum": ["ads", "spam", "social", "updates", "forums", "old", "all"],
+            "description": "ads — реклама и рассылки, spam — спам, social — соцсети, updates — уведомления, forums — форумы, old — старше 90 дней, all — всё сразу. По умолчанию ads."
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 20,
+            "description": "Сколько писем показать (по умолчанию 10)."
+          }
+        },
+        "required": []
+      }
+    },
+    {
       "name": "email.read",
-      "description": "Прочитать письмо по идентификатору.",
+      "description": "Прочитать письмо по идентификатору из email.list или email.review.",
       "timeoutMs": 20000,
       "permissions": [],
       "confirmation": "never",
@@ -64,8 +90,27 @@
       }
     },
     {
+      "name": "email.delete_proposed",
+      "description": "Убирает в Корзину ровно тот список, который показал последний email.review. Вызывайте только после явного согласия пользователя. Вернуть письма можно через email.untrash.",
+      "timeoutMs": 30000,
+      "permissions": [
+        "email.delete"
+      ],
+      "confirmation": "always",
+      "args": {
+        "type": "object",
+        "properties": {
+          "proposalId": {
+            "type": "string",
+            "description": "Необязательно: id предложения из email.review. Пусто — последнее предложение."
+          }
+        },
+        "required": []
+      }
+    },
+    {
       "name": "email.delete",
-      "description": "Переместить письма в Корзину.",
+      "description": "Убирает в Корзину конкретные письма по id. Используйте только когда id уже известны из списка и пользователь подтвердил удаление.",
       "timeoutMs": 20000,
       "permissions": [
         "email.delete"
@@ -90,7 +135,7 @@
     },
     {
       "name": "email.untrash",
-      "description": "Восстановить письма из Корзины.",
+      "description": "Восстанавливает письма из Корзины по id.",
       "timeoutMs": 20000,
       "permissions": ["email.delete"],
       "confirmation": "never",
@@ -115,6 +160,9 @@
   "intents": {
     "email.list": "email.list",
     "email.summary": "email.summary",
+    "email.review_ads": "email.review",
+    "email.review_spam": "email.review",
+    "email.review_all": "email.review",
     "email.read": "email.read",
     "email.delete": "email.delete"
   },
@@ -130,18 +178,32 @@
   },
   "settings": {
     "type": "object",
-    "description": "Создайте в Google Cloud Console OAuth-клиент типа Desktop app. Redirect URI указывать не нужно: вход вернётся в Афину на этом же телефоне. В APIs & Services → Library включите Gmail API. Client ID и Client Secret хранятся только на устройстве.",
+    "description": "Нужен OAuth-клиент Google типа Desktop app. Redirect URI не требуется: вход вернётся в Афину на этом телефоне. Ссылки ниже открывают нужные страницы Google Cloud, Client ID и Client Secret хранятся только на устройстве.",
+    "links": [
+      {
+        "title": "1. Создать OAuth-клиент (Desktop app)",
+        "url": "https://console.cloud.google.com/apis/credentials"
+      },
+      {
+        "title": "2. Включить Gmail API",
+        "url": "https://console.cloud.google.com/apis/library/gmail.googleapis.com"
+      },
+      {
+        "title": "3. Добавить свой Gmail в Test users",
+        "url": "https://console.cloud.google.com/auth/audience"
+      }
+    ],
     "properties": {
       "clientId": {
         "type": "string",
         "title": "Google OAuth Client ID",
-        "description": "console.cloud.google.com → APIs & Services → Credentials → Create credentials → OAuth client ID → Desktop app. Скопируйте Client ID."
+        "description": "Скопируйте Client ID созданного Desktop app клиента и вставьте сюда."
       },
       "clientSecret": {
         "type": "string",
         "title": "Google OAuth Client Secret",
         "format": "password",
-        "description": "Client Secret того же клиента (показывается рядом с Client ID). Хранится зашифрованно."
+        "description": "Client Secret того же клиента. Хранится зашифрованно."
       }
     }
   },
@@ -177,6 +239,37 @@
       "phrases": [
         "последние письма"
       ]
+    },
+    {
+      "intent": "email.review_ads",
+      "phrases": [
+        "покажи рекламу",
+        "реклама в почте",
+        "рассылки в почте"
+      ],
+      "params": {
+        "category": "ads"
+      }
+    },
+    {
+      "intent": "email.review_spam",
+      "phrases": [
+        "покажи спам",
+        "спам в почте"
+      ],
+      "params": {
+        "category": "spam"
+      }
+    },
+    {
+      "intent": "email.review_all",
+      "phrases": [
+        "что можно удалить",
+        "что почистить в почте"
+      ],
+      "params": {
+        "category": "all"
+      }
     }
   ]
 }

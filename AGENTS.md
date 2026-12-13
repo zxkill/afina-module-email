@@ -5,7 +5,7 @@
 
 ## Что важно
 
-- `manifest.json`: id `dev.afina.email`, version `0.5.4`, `minServerVersion`
+- `manifest.json`: id `dev.afina.email`, version `0.5.5`, `minServerVersion`
   `0.7.12`, entryPoint `dev.afina.modules.email.EntryPoint`.
 - Инструменты: `email.list`, `email.summary`, `email.cleanup`, `email.read`,
   `email.delete`, `email.untrash`. `email.cleanup` — единственный путь чистки:

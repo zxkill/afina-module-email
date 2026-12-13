@@ -10,6 +10,7 @@ import java.io.File
 class GmailMailboxTest {
     private val writes = mutableListOf<String>()
     private var inbox = listOf("aa", "bb")
+    private val receiptIds = mutableSetOf<String>()
     private val mailbox = object : GmailMailbox() {
         override fun gmailRequest(token: String, method: String, path: String): JsonObject = buildJsonObject {
             val id = path.substringAfter("messages/").substringBefore('?').substringBefore('/')
@@ -25,7 +26,8 @@ class GmailMailboxTest {
                     put("id", id)
                     put("payload", buildJsonObject {
                         put("headers", buildJsonArray {
-                            add(buildJsonObject { put("name", "Subject"); put("value", "Subject " + id.uppercase()) })
+                            val subject = if (id in receiptIds) "Ваш чек за покупку" else "Subject " + id.uppercase()
+                            add(buildJsonObject { put("name", "Subject"); put("value", subject) })
                         })
                     })
                 }
@@ -97,6 +99,15 @@ class GmailMailboxTest {
         assertTrue(writes.isEmpty())
         assertTrue(call("email.cleanup", "second", true, direct = true, proposalId = id).ok)
         assertEquals(listOf("messages/aa/trash", "messages/bb/trash"), writes)
+    }
+
+    @Test fun cleanupSkipsReceiptsFiledUnderPromotions() {
+        receiptIds += "aa"
+        val pending = call("email.cleanup", "receipts")
+        assertTrue(pending.needsConfirmation)
+        val prompt = pending.confirmationPrompt.orEmpty()
+        assertFalse("AA" in prompt)
+        assertTrue("BB" in prompt)
     }
 
     @Test fun countMatchesPageSize() {

@@ -184,15 +184,39 @@ internal open class GmailMailbox {
             else -> listOf("category:promotions in:inbox")
         }
         val found = LinkedHashMap<String, Mail>()
-        // For "all" take a slice from every category instead of filling the
-        // whole limit from promotions alone.
-        val perQuery = if (queries.size == 1) limit else (limit + queries.size - 1) / queries.size
+        // Keep a wider pool than the requested page: receipts that Gmail files
+        // under Promotions are dropped below, and the list must not shrink.
+        val dropReceipts = category != "updates"
+        val perQuery = if (queries.size == 1) minOf(limit * 2, 20) else minOf(limit, 5)
         for (query in queries) {
             if (found.size >= limit) break
-            val page = page(token, query, minOf(perQuery, limit - found.size))
-            for (mail in page.messages) found.putIfAbsent(mail.id, mail)
+            // Promotions are the main source for "all"; give them a full pool.
+            val pool = if (queries.size > 1 && query.startsWith("category:promotions")) {
+                minOf(limit * 2, 20)
+            } else {
+                perQuery
+            }
+            val page = page(token, query, pool)
+            for (mail in page.messages) {
+                if (dropReceipts && looksLikeReceipt(mail)) continue
+                found.putIfAbsent(mail.id, mail)
+            }
         }
         return found.values.take(limit)
+    }
+
+    /** Receipts, orders and delivery notices must never be cleaned up by default. */
+    private fun looksLikeReceipt(mail: Mail): Boolean {
+        val text = "${mail.subject} ${mail.from}".lowercase()
+        return RECEIPT_MARKERS.any { it in text }
+    }
+
+    private companion object {
+        val RECEIPT_MARKERS = listOf(
+            " чек", "чек ", "чек№", "кассов", "квитанц", "заказ", "доставк", "выдач",
+            "оплат", "платеж", "платёж", "счет", "счёт", "бронь", "бронир", "билет",
+            "receipt", "your order", "order #", "invoice", "shipment", "tracking",
+        )
     }
 
     private fun removal(token: String, context: ToolCallContext, tool: String, user: String): ToolCallResult {

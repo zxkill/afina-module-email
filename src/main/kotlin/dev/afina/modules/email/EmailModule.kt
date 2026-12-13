@@ -53,7 +53,7 @@ class EmailModule(
                 "email.review" -> review(token.token!!, context.args, userId)
                 "email.cleanup" -> cleanup(token.token!!, context.args, userId, context.confirmed)
                 "email.read" -> read(token.token!!, context.args)
-                "email.delete" -> trash(token.token!!, context.args, undo = false)
+                "email.delete" -> delete(token.token!!, context.args, context.confirmed)
                 "email.untrash" -> trash(token.token!!, context.args, undo = true)
                 "email.delete_proposed" -> deleteProposed(token.token!!, context.args, userId)
                 else -> ToolCallResult.failure("unknown_tool", "Неизвестный инструмент почты.")
@@ -326,6 +326,34 @@ class EmailModule(
             put("count", done.size)
             put("ids", buildJsonArray { done.forEach { add(JsonPrimitive(it)) } })
         })
+    }
+
+    /** Confirms the exact messages first, then trashes them. */
+    private fun delete(token: String, args: JsonObject, confirmed: Boolean): ToolCallResult {
+        val ids = args.arrayArg("ids")
+        if (ids.isEmpty()) return ToolCallResult.failure("invalid_args", "Не указаны письма.")
+        if (ids.size > 20) return ToolCallResult.failure("invalid_args", "Выберите до 20 писем.")
+        if (!confirmed) {
+            val previews = ids.mapNotNull { runCatching { fetchMessage(token, it, full = false) }.getOrNull() }
+            val prompt = buildString {
+                append("Удалить в Корзину ${ids.size} ${if (ids.size == 1) "письмо" else "писем"}?")
+                previews.forEach { mail ->
+                    append("\n")
+                    append(mail.from.ifBlank { "неизвестный" })
+                    append(" — ")
+                    append(mail.subject.ifBlank { "(без темы)" })
+                }
+                append("\n\n«Подтвердить» — удалить, «Отмена» — оставить.")
+            }
+            return ToolCallResult(
+                ok = false,
+                text = "Удалить ${ids.size} ${if (ids.size == 1) "письмо" else "писем"}? Подтвердите на экране.",
+                displayText = prompt,
+                needsConfirmation = true,
+                confirmationPrompt = prompt,
+            )
+        }
+        return trash(token, args, undo = false)
     }
 
     private fun trash(token: String, args: JsonObject, undo: Boolean): ToolCallResult {

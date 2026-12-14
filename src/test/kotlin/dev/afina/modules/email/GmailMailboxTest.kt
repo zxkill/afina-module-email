@@ -9,8 +9,10 @@ import java.io.File
 import java.net.URLDecoder
 
 class GmailMailboxTest {
-    private val writes = mutableListOf<String>()
-    private val modifyBodies = mutableListOf<String>()
+    private val writes = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private val modifyBodies = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private val queries = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private val messageGets = java.util.Collections.synchronizedList(mutableListOf<String>())
     private var inbox = listOf("aa", "bb")
     private var unread = linkedSetOf("aa", "bb")
     private val receiptIds = mutableSetOf<String>()
@@ -24,19 +26,26 @@ class GmailMailboxTest {
             when {
                 method == "POST" -> {
                     writes += path
-                    if (path.endsWith("/modify")) modifyBodies += body
-                    put("id", id)
+                    if (path.endsWith("/modify") || path == "messages/batchModify") modifyBodies += body
+                    if (path != "messages/batchModify") put("id", id)
                 }
-                path.startsWith("labels/") -> { put("messagesTotal", 0); put("messagesUnread", 0) }
+                path.startsWith("labels/") -> {
+                    val label = path.substringAfter("labels/").substringBefore('?')
+                    val unreadTotal = if (label == "UNREAD") unread.size else 0
+                    put("messagesTotal", unreadTotal); put("messagesUnread", unreadTotal)
+                }
                 path.startsWith("messages?") -> {
                     val query = URLDecoder.decode(path.substringAfter("q=", "").substringBefore("&"), "UTF-8")
+                    queries += query
                     val max = Regex("maxResults=(\\d+)").find(path)?.groupValues?.get(1)?.toIntOrNull() ?: 100
-                    val matching = if ("is:unread" in query) inbox.filter { it in unread } else inbox
+                    var matching = if ("is:unread" in query) inbox.filter { it in unread } else inbox
+                    if ("from:alfabank" in query) matching = matching.filter { it in setOf("aa") }
                     put("messages", buildJsonArray { matching.take(max).forEach { add(buildJsonObject { put("id", it) }) } })
                     if (matching.size >= max) put("nextPageToken", "more")
                 }
                 else -> {
                     check(id != "unavailable")
+                    messageGets += id
                     put("id", id)
                     put("internalDate", (internalAt[id] ?: 0L).toString())
                     put("labelIds", buildJsonArray { if (id in unread) add("UNREAD") })
@@ -45,6 +54,13 @@ class GmailMailboxTest {
                             val subject = if (id in receiptIds) "Ваш чек за покупку" else "Subject " + id.uppercase()
                             add(buildJsonObject { put("name", "Subject"); put("value", subject) })
                         })
+                        if (path.contains("format=full")) {
+                            put("mimeType", "text/plain")
+                            put("body", buildJsonObject {
+                                put("data", java.util.Base64.getUrlEncoder().withoutPadding()
+                                    .encodeToString("Тело письма".toByteArray(Charsets.UTF_8)))
+                            })
+                        }
                     })
                 }
             }
@@ -60,19 +76,28 @@ class GmailMailboxTest {
         direct: Boolean = false,
         proposalId: String? = null,
         since: String? = null,
+        category: String = "ads",
+        query: String? = null,
+        from: String? = null,
+        refreshToken: String? = null,
+        idArg: String? = null,
     ): ToolCallResult {
         val principal = AuthenticatedPrincipal("phone", user, Role.USER, AuthLevel.USER, "user", Long.MAX_VALUE)
         val request = CoreRequest(key, key, "session", "phone", principal, null, AuthLevel.USER, user,
             InputType.AUDIO, "test", timestamp = 0, locale = "ru", timezone = "UTC", origin = "wake",
             capabilities = emptySet(), executionDeadline = Long.MAX_VALUE, local = true)
         val args = buildJsonObject {
-            put("category", "ads")
+            put("category", category)
             if (proposalId != null) put("proposalId", proposalId)
             if (since != null) put("since", since)
+            if (query != null) put("query", query)
+            if (from != null) put("from", from)
+            if (idArg != null) put("id", idArg)
             if (ids.isNotEmpty()) put("ids", JsonArray(ids.map { JsonPrimitive(it) }))
         }
+        val secrets = refreshToken?.let { token -> buildJsonObject { put("refreshToken", token) } }
         return mailbox.execute("fake", user, ToolCallContext(key, principal, user, "phone", request.takeUnless { direct },
-            "session", args, confirmed = confirmed), tool)
+            "session", args, confirmed = confirmed, secrets = secrets), tool)
     }
 
     @Test fun listAndSpecificDeletion() {
@@ -103,7 +128,7 @@ class GmailMailboxTest {
         assertFalse(call("email.cleanup", "A").ok)
         assertTrue(writes.isEmpty())
         assertTrue(call("email.cleanup", "A", true).ok)
-        assertEquals(listOf("messages/aa/trash", "messages/bb/trash"), writes)
+        assertEquals(setOf("messages/aa/trash", "messages/bb/trash"), writes.toSet())
         assertTrue(call("email.cleanup", "B", true).ok)
         assertEquals("messages/cc/trash", writes.last())
     }
@@ -123,7 +148,7 @@ class GmailMailboxTest {
         assertFalse(call("email.cleanup", id, true).ok)
         assertTrue(writes.isEmpty())
         assertTrue(call("email.cleanup", "second", true, direct = true, proposalId = id).ok)
-        assertEquals(listOf("messages/aa/trash", "messages/bb/trash"), writes)
+        assertEquals(setOf("messages/aa/trash", "messages/bb/trash"), writes.toSet())
     }
 
     @Test fun cleanupSkipsReceiptsFiledUnderPromotions() {
@@ -194,11 +219,62 @@ class GmailMailboxTest {
     }
 
     @Test fun explicitMarkReadTouchesOnlyRequestedIds() {
-        val result = call("email.mark_read", "read", ids = listOf("aa"))
+        val result = call("email.mark_read", "read", ids = listOf("aa", "bb"))
         assertTrue(result.ok)
-        assertEquals(listOf("messages/aa/modify"), writes)
+        assertEquals(listOf("messages/batchModify"), writes)
         assertEquals(1, modifyBodies.size)
-        assertTrue(modifyBodies.single().contains("UNREAD"))
+        val body = modifyBodies.single()
+        assertTrue(body, "aa" in body && "bb" in body && "UNREAD" in body)
+    }
+
+    @Test fun proposalsSurviveRestart() {
+        val storage = FakeStorage()
+        val first = MailProposals(storageFor = { storage }, clock = { 1_000L })
+        assertTrue(first.prepare("u", "dialog:1", "email.delete", listOf("aa")))
+        val second = MailProposals(storageFor = { storage }, clock = { 1_001L })
+        assertEquals(listOf("aa"), second.consume("u", "dialog:1", "email.delete", listOf("aa")))
+        assertNull(second.consume("u", "dialog:1", "email.delete", listOf("aa")))
+    }
+
+    @Test fun cleanupUsesQueryAndFromFilter() {
+        val pending = call("email.cleanup", "target", category = "all", query = "from:alfabank", from = "Alfa Bank")
+        assertTrue(pending.needsConfirmation)
+        assertEquals(1, queries.size)
+        val q = queries.single()
+        assertTrue(q, "from:alfabank" in q)
+        assertTrue(q, "from:\"Alfa Bank\"" in q)
+    }
+
+    @Test fun listCachesMetadataForDeletionPreview() {
+        val list = call("email.list", "list")
+        assertTrue(list.ok)
+        val getsAfterList = messageGets.size
+        assertEquals(2, getsAfterList)
+        val pending = call("email.delete", "delete-one", ids = listOf("aa"))
+        assertTrue(pending.needsConfirmation)
+        assertEquals(getsAfterList, messageGets.size)
+    }
+
+    @Test fun readKeepsSpeechShortAndBodyOnScreen() {
+        val result = call("email.read", "read", idArg = "aa")
+        assertTrue(result.ok)
+        assertTrue(result.text, "Тело письма" !in result.text && "Письмо от" in result.text)
+        assertTrue(result.displayText.orEmpty(), "Тело письма" in result.displayText.orEmpty())
+        val model = result.modelText.orEmpty()
+        assertTrue(model, "[id=aa]" in model && "Тело письма" in model)
+    }
+
+    @Test fun seenStateIsSeparatedByAccount() {
+        call("email.summary", "s1", refreshToken = "token-A")
+        now += 60_000
+        inbox = inbox + "cc"
+        unread += "cc"
+        internalAt["cc"] = now
+        val other = call("email.summary", "s2", refreshToken = "token-B")
+        assertTrue(other.displayText.orEmpty(), "Запомнил" in other.displayText.orEmpty())
+        assertTrue(other.text, "новое письмо" !in other.text)
+        val normal = call("email.summary", "s3", refreshToken = "token-A")
+        assertTrue(normal.text, normal.text.contains("1 новое письмо"))
     }
 
     @Test fun proposalExpires() {
@@ -216,4 +292,12 @@ class GmailMailboxTest {
         assertTrue(module.triggers.all { it.match == "exact" })
         assertFalse(module.triggers.any { "покажи рекламу" in it.phrases })
     }
+}
+
+private class FakeStorage : ModuleStorage {
+    private val values = mutableMapOf<String, String>()
+    override fun getString(key: String): String? = values[key]
+    override fun putString(key: String, value: String) { values[key] = value }
+    override fun remove(key: String) { values.remove(key) }
+    override fun file(name: String): File = File(name)
 }

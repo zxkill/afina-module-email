@@ -5,16 +5,22 @@
 
 ## Что важно
 
-- `manifest.json`: id `dev.afina.email`, version `0.6.1`, `minServerVersion`
-  `0.7.12`, entryPoint `dev.afina.modules.email.EntryPoint`.
+- `manifest.json`: id `dev.afina.email`, version `0.7.0`, `minServerVersion`
+  `0.7.18`, entryPoint `dev.afina.modules.email.EntryPoint`.
 - Инструменты: `email.list`, `email.summary`, `email.cleanup`, `email.read`,
   `email.mark_read`, `email.delete`, `email.untrash`. `email.cleanup` — единственный
   путь чистки: строит список и показывает подтверждение с кнопками; голосом
   читается только короткая фраза.
 - «Новые письма»: модуль хранит в `ModuleHost.storage` отметку последней
-  проверки и id показанных писем. Gmail-флаг `UNREAD` при этом не меняется:
-  письма остаются непрочитанными в Gmail. `email.mark_read` — только по явной
-  просьбе пользователя.
+  проверки и id показанных писем отдельно для каждого Gmail-аккаунта (отпечаток
+  refresh token). Gmail-флаг `UNREAD` при этом не меняется: письма остаются
+  непрочитанными в Gmail. `email.mark_read` — только по явной просьбе.
+- `MailProposals` хранятся в `ModuleStorage` и переживают перезапуск процесса;
+  срок — 10 минут, как у подтверждения ядра.
+- Запросы к Gmail идут через общий пул (до 8 потоков), метаданные кэшируются
+  на 2 минуты, `email.mark_read` вызывает один `messages.batchModify`.
+- `email.cleanup` принимает `query` и `from` для точечной чистки; `email.read`
+  отдаёт короткий `text` для озвучки и полный текст в `displayText`/`modelText`.
 - Триггеры: `email.summary` («почта», «сводка почты», «проверь почту», «что
   нового в почте», «новые письма») и `email.list` («письма», «последние
   письма»). Фразы только в манифесте.

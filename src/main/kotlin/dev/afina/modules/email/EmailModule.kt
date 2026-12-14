@@ -8,11 +8,18 @@ import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import java.net.URLEncoder
+import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Gmail reads and reversible changes. A preview is scoped to one owner and request. */
 class EmailModule(
@@ -20,7 +27,10 @@ class EmailModule(
     override val manifest: ModuleManifest,
     host: ModuleHost,
 ) : BuiltinModule {
-    private val mailbox = GmailMailbox(ModuleMailSeenStore(host, manifest.id))
+    private val mailbox = GmailMailbox(
+        seenStore = ModuleMailSeenStore(host, manifest.id),
+        proposals = MailProposals(storageFor = { user -> host.storage(manifest.id, user) }),
+    )
 
     override suspend fun authorize(context: ToolCallContext, tool: ToolManifest): PermissionDecision? {
         val userId = context.userId ?: return PermissionDecision(false, false, "user_required")
@@ -46,8 +56,8 @@ class EmailModule(
 internal open class GmailMailbox(
     private val seenStore: MailSeenStore = MemoryMailSeenStore(),
     private val clock: () -> Long = System::currentTimeMillis,
+    private val proposals: MailProposals = MailProposals(),
 ) {
-    private val proposals = MailProposals()
 
     fun execute(token: String, userId: String, context: ToolCallContext, tool: String): ToolCallResult {
         return try {
@@ -77,11 +87,14 @@ internal open class GmailMailbox(
     private fun list(token: String, args: JsonObject): ToolCallResult {
         val limit = (args.intArg("limit") ?: 8).coerceIn(1, 20)
         val query = args.stringArg("query")?.trim().orEmpty()
-        val messages = messageList(token, query, limit)
+        val page = page(token, query, limit)
+        val messages = page.messages
         if (messages.isEmpty()) return ToolCallResult(true, "Писем не найдено.", buildJsonObject { put("count", 0) })
-        val text = "Найдено писем: ${messages.size}. Список на экране."
+        val note = if (page.failed > 0) " Не удалось загрузить: ${page.failed}." else ""
+        val text = "Найдено писем: ${messages.size}. Список на экране.$note"
         return ToolCallResult(true, text, buildJsonObject {
             put("count", messages.size)
+            if (page.failed > 0) put("failed", page.failed)
             put("messages", buildJsonArray {
                 messages.forEach { m ->
                     add(buildJsonObject {
@@ -90,7 +103,8 @@ internal open class GmailMailbox(
                     })
                 }
             })
-        }, displayText = numbered(messages), modelText = "Список на экране:\n" + numbered(messages, withIds = true))
+        }, displayText = numbered(messages) + if (page.failed > 0) "\nНе удалось загрузить: ${page.failed}." else "",
+            modelText = "Список на экране:\n" + numbered(messages, withIds = true) + if (page.failed > 0) "\nНе удалось загрузить: ${page.failed}." else "")
     }
 
     private fun numbered(messages: List<Mail>, withIds: Boolean = false): String =
@@ -124,7 +138,8 @@ internal open class GmailMailbox(
         }
         val explicit = sinceAt != null
         val interactive = context.request != null
-        val stored = seenStore.lastSeen(user)
+        val account = accountKey(context)
+        val stored = seenStore.lastSeen(user, account)
         val firstRun = !explicit && stored <= 0L
         val baseline = sinceAt ?: stored
 
@@ -138,17 +153,20 @@ internal open class GmailMailbox(
             } else {
                 "Новых писем нет. Непрочитанных нет."
             }
-            if (!explicit && interactive) seenStore.mark(user, now, emptyList())
+            if (!explicit && interactive) seenStore.mark(user, account, now, emptyList())
             return ToolCallResult(true, text, buildJsonObject {
                 put("unread", 0); put("important", 0); put("spam", spamLabel.total)
                 put("newCount", 0); put("newMessages", buildJsonArray { })
                 put("lastSeenAt", if (!explicit && interactive) now else stored)
             }, displayText = text)
         }
-        val important = labelInfo(token, "IMPORTANT").unread
-        val ads = labelInfo(token, "CATEGORY_PROMOTIONS").total
-        val social = labelInfo(token, "CATEGORY_SOCIAL").total
-        val updates = labelInfo(token, "CATEGORY_UPDATES").total
+        val labels = parallelMap(
+            listOf("IMPORTANT", "CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_UPDATES"),
+        ) { labelInfo(token, it) }
+        val important = labels[0].unread
+        val ads = labels[1].total
+        val social = labels[2].total
+        val updates = labels[3].total
         val categories = buildList {
             if (ads > 0) add("реклама $ads")
             if (social > 0) add("соцсети $social")
@@ -172,7 +190,7 @@ internal open class GmailMailbox(
                     append(".")
                 }
             }
-            if (!explicit && interactive) seenStore.mark(user, now, emptyList())
+            if (!explicit && interactive) seenStore.mark(user, account, now, emptyList())
             return ToolCallResult(true, text, buildJsonObject {
                 put("unread", unreadCount.value); put("important", important)
                 put("ads", ads); put("social", social)
@@ -197,21 +215,15 @@ internal open class GmailMailbox(
             }, modelText = "$text\n" + numbered(top, withIds = true))
         }
 
-        val seen = if (explicit) emptySet() else seenStore.seen(user)
+        val seen = if (explicit) emptySet() else seenStore.seen(user, account)
         val (ids, more) = listIds(token, "is:unread after:${gmailAfter(baseline, zone)}", 20)
         val unseen = ids.filter { explicit || it !in seen }
         val shownIds = unseen.take(NEW_LIMIT)
-        var failures = 0
-        val mails = shownIds.mapNotNull { id ->
-            try {
-                fetchMessage(token, id, full = false)
-            } catch (e: java.util.concurrent.CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                failures++
-                null
-            }
-        }.filter { it.internalAt == 0L || it.internalAt >= baseline }
+        val fetched = parallelMap(shownIds) { id -> attempt { fetchMetadata(token, id) } }
+        throwFatal(fetched)
+        val failures = fetched.count { it.isFailure }
+        val mails = fetched.mapNotNull { it.getOrNull() }
+            .filter { it.internalAt == 0L || it.internalAt >= baseline }
         val period = sinceLabel(sinceArg, baseline, now, zone)
         val totalNew = when {
             more -> 20
@@ -229,7 +241,7 @@ internal open class GmailMailbox(
         }
 
         if (mails.isEmpty()) {
-            if (!explicit && interactive) seenStore.mark(user, now, ids)
+            if (!explicit && interactive) seenStore.mark(user, account, now, ids)
             val text = buildString {
                 append("Новых писем $period нет.")
                 append(" Непрочитанных: ${countText(unreadCount)}")
@@ -275,16 +287,16 @@ internal open class GmailMailbox(
         if (!explicit && interactive && failures == 0) {
             val allShown = !more && shownIds.size == unseen.size
             if (allShown) {
-                seenStore.mark(user, now, ids)
+                seenStore.mark(user, account, now, ids)
             } else {
-                seenStore.mark(user, baseline, shownIds)
+                seenStore.mark(user, account, baseline, shownIds)
             }
         }
         return ToolCallResult(true, text, buildJsonObject {
             put("unread", unreadCount.value); put("important", important)
             put("ads", ads); put("social", social)
             put("updates", updates); put("spam", spamLabel.total)
-            put("newCount", if (more) 20 else unseen.size)
+            put("newCount", totalNew)
             put("newMessages", buildJsonArray {
                 mails.forEach { mail ->
                     add(buildJsonObject {
@@ -302,8 +314,13 @@ internal open class GmailMailbox(
         })
     }
 
-    private fun listIds(token: String, query: String, limit: Int): Pair<List<String>, Boolean> {
-        val root = gmailRequest(token, "GET", "messages?maxResults=$limit&q=${enc(query)}")
+    private fun listIds(token: String, query: String, limit: Int, includeSpamTrash: Boolean = false): Pair<List<String>, Boolean> {
+        val suffix = buildString {
+            append("messages?maxResults=").append(limit.coerceIn(1, 20))
+            if (query.isNotBlank()) append("&q=").append(enc(query))
+            if (includeSpamTrash) append("&includeSpamTrash=true")
+        }
+        val root = gmailRequest(token, "GET", suffix)
         val ids = (root["messages"] as? JsonArray)
             ?.mapNotNull { (it as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull }
             .orEmpty()
@@ -399,47 +416,32 @@ internal open class GmailMailbox(
         val id = args.stringArg("id")?.trim().orEmpty()
         if (id.isBlank()) return ToolCallResult.failure("invalid_args", "Не указан id письма.")
         val message = fetchMessage(token, id, full = true)
+        val body = message.body.take(4000)
         val text = buildString {
             append("От: ${message.from}\n")
             append("Тема: ${message.subject}\n")
             append("Дата: ${message.date}\n\n")
-            append(message.body.take(4000))
+            append(body)
         }
-        return ToolCallResult(true, text, buildJsonObject {
+        val short = "Письмо от ${shortFrom(message.from)}: ${message.subject.ifBlank { "без темы" }}. Полный текст на экране."
+        return ToolCallResult(true, short, buildJsonObject {
             put("id", message.id); put("from", message.from); put("subject", message.subject)
-        }, modelText = "[id=${message.id}]\n$text")
+        }, displayText = text, modelText = "[id=${message.id}]\n$text")
     }
 
     private fun markRead(token: String, args: JsonObject): ToolCallResult {
         val ids = args.arrayArg("ids").distinct()
         if (ids.size !in 1..20) return ToolCallResult.failure("invalid_args", "Выберите от 1 до 20 писем.")
-        val done = mutableListOf<String>()
-        for (id in ids) {
-            val result = try {
-                gmailRequest(
-                    token, "POST", "messages/${enc(id)}/modify",
-                    """{"removeLabelIds":["UNREAD"]}""",
-                )
-            } catch (e: java.util.concurrent.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (done.isEmpty()) throw e
-                break
-            }
-            if (result.stringArg("id") != id) break
-            done.add(id)
-        }
-        val count = done.size
-        if (count != ids.size) {
-            return ToolCallResult.failure(
-                "partial_change",
-                "Gmail отметил $count из ${ids.size} писем. Проверьте ящик перед повтором.",
-            )
-        }
-        val text = "Отмечено прочитанными: $count."
+        val body = buildJsonObject {
+            put("ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+            put("removeLabelIds", buildJsonArray { add(JsonPrimitive("UNREAD")) })
+        }.toString()
+        gmailRequest(token, "POST", "messages/batchModify", body)
+        ids.forEach { invalidateMetadata(it) }
+        val text = "Отмечено прочитанными: ${ids.size}."
         return ToolCallResult(true, text, buildJsonObject {
-            put("count", count); put("ids", buildJsonArray { done.forEach { add(JsonPrimitive(it)) } })
-        }, modelText = "$text\n" + done.mapIndexed { index, id -> "${index + 1}. [id=$id]" }.joinToString("\n"))
+            put("count", ids.size); put("ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
+        }, modelText = "$text\n" + ids.mapIndexed { index, id -> "${index + 1}. [id=$id]" }.joinToString("\n"))
     }
 
     // ------------------------------------------------------ cleanup proposals
@@ -447,7 +449,7 @@ internal open class GmailMailbox(
     private fun candidates(token: String, args: JsonObject): List<Mail> {
         val category = (args.stringArg("category") ?: "all").trim().lowercase()
         val limit = (args.intArg("limit") ?: 10).coerceIn(1, 20)
-        val queries = when (category) {
+        val categoryQueries = when (category) {
             "spam" -> listOf("in:spam")
             "social" -> listOf("category:social in:inbox")
             "updates" -> listOf("category:updates in:inbox")
@@ -456,26 +458,49 @@ internal open class GmailMailbox(
             "all" -> listOf("category:promotions in:inbox", "category:social in:inbox", "category:forums in:inbox", "in:spam")
             else -> listOf("category:promotions in:inbox")
         }
-        val found = LinkedHashMap<String, Mail>()
+        val filter = buildList {
+            args.stringArg("query")?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+            args.stringArg("from")?.trim()?.takeIf { it.isNotBlank() }?.let { add(fromQuery(it)) }
+        }.joinToString(" ")
+        val queries = if (filter.isNotBlank()) {
+            val base = if (category == "all") "" else categoryQueries.first()
+            listOf(listOf(filter, base).filter { it.isNotBlank() }.joinToString(" "))
+        } else {
+            categoryQueries
+        }
         // Keep a wider pool than the requested page: receipts that Gmail files
         // under Promotions are dropped below, and the list must not shrink.
         val dropReceipts = category != "updates"
         val perQuery = if (queries.size == 1) minOf(limit * 2, 20) else minOf(limit, 5)
-        for (query in queries) {
-            if (found.size >= limit) break
+        val jobs = queries.map { query ->
             // Promotions are the main source for "all"; give them a full pool.
             val pool = if (queries.size > 1 && query.startsWith("category:promotions")) {
                 minOf(limit * 2, 20)
             } else {
                 perQuery
             }
-            val page = page(token, query, pool)
-            for (mail in page.messages) {
-                if (dropReceipts && looksLikeReceipt(mail)) continue
-                found.putIfAbsent(mail.id, mail)
-            }
+            query to pool
         }
-        return found.values.take(limit)
+        val idLists = parallelMap(jobs) { (query, pool) ->
+            listIds(token, query, pool, includeSpamTrash = "in:spam" in query || "in:trash" in query).first
+        }
+        val allIds = LinkedHashSet<String>()
+        idLists.forEach { ids -> allIds.addAll(ids) }
+        val fetched = parallelMap(allIds.toList()) { id -> attempt { fetchMetadata(token, id) } }
+        throwFatal(fetched)
+        val found = LinkedHashMap<String, Mail>()
+        for (result in fetched) {
+            val mail = result.getOrNull() ?: continue
+            if (dropReceipts && looksLikeReceipt(mail)) continue
+            found.putIfAbsent(mail.id, mail)
+        }
+        return found.values.sortedByDescending { it.internalAt }.take(limit)
+    }
+
+    private fun fromQuery(value: String): String {
+        val clean = value.trim().replace("\"", "")
+        if (clean.startsWith("from:", ignoreCase = true)) return clean
+        return if (clean.any { it.isWhitespace() }) "from:\"$clean\"" else "from:$clean"
     }
 
     /** Receipts, orders and delivery notices must never be cleaned up by default. */
@@ -486,6 +511,15 @@ internal open class GmailMailbox(
 
     private companion object {
         const val NEW_LIMIT = 8
+        const val CACHE_LIMIT = 200
+        const val CACHE_TTL = 120_000L
+        const val PARALLEL = 8
+        const val BODY_LIMIT = 200_000
+        val pool: ExecutorService = Executors.newFixedThreadPool(PARALLEL, object : ThreadFactory {
+            private val counter = AtomicInteger(1)
+            override fun newThread(r: Runnable): Thread =
+                Thread(r, "afina-email-${counter.getAndIncrement()}").apply { isDaemon = true }
+        })
         val AUTOMATED = listOf(
             "no-reply", "noreply", "do_not_reply", "do-not-reply",
             "notification", "notify", "mailer", "newsletter", "robot", "automated",
@@ -516,7 +550,18 @@ internal open class GmailMailbox(
         } else {
             if (ids.size !in 1..20) return ToolCallResult.failure("invalid_args", "Выберите от 1 до 20 писем.")
             // A partial preview cannot authorize deletion of the missing messages.
-            ids.map { id -> fetchMessage(token, id, full = false).also { require(it.id == id) } }
+            val fetched = parallelMap(ids) { id ->
+                attempt { fetchMetadata(token, id).also { require(it.id == id) } }
+            }
+            throwFatal(fetched)
+            val failed = fetched.count { it.isFailure }
+            if (failed > 0) {
+                return ToolCallResult.failure(
+                    "gmail_unavailable",
+                    "Не удалось загрузить $failed из ${ids.size} писем. Повторите команду.",
+                )
+            }
+            fetched.map { it.getOrThrow() }
         }
         if (mails.isEmpty()) return ToolCallResult(true, "Ничего для удаления не нашлось.")
         if (!proposals.prepare(user, key, tool, mails.map { it.id })) {
@@ -540,19 +585,18 @@ internal open class GmailMailbox(
     private fun trash(token: String, ids: List<String>, undo: Boolean): ToolCallResult {
         if (ids.size !in 1..20) return ToolCallResult.failure("invalid_args", "Выберите от 1 до 20 писем.")
         val action = if (undo) "untrash" else "trash"
-        val done = mutableListOf<String>()
-        for (id in ids) {
-            val result = try {
-                gmailRequest(token, "POST", "messages/${enc(id)}/$action")
-            } catch (e: java.util.concurrent.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                if (done.isEmpty()) throw e
-                break
+        val results = parallelMap(ids) { id ->
+            attempt {
+                val result = gmailRequest(token, "POST", "messages/${enc(id)}/$action")
+                result.stringArg("id") == id
             }
-            if (result.stringArg("id") != id) break
-            done.add(id)
         }
+        val done = ids.filterIndexed { index, _ -> results[index].getOrNull() == true }
+        val fatal = results.firstNotNullOfOrNull { result ->
+            (result.exceptionOrNull() as? GmailHttpError)?.takeIf { it.status == 401 || it.status == 403 }
+        }
+        if (done.isEmpty() && fatal != null) throw fatal
+        done.forEach { invalidateMetadata(it) }
         val count = done.size
         if (count != ids.size) return ToolCallResult.failure("partial_change",
             "Gmail подтвердил изменение $count из ${ids.size} писем. Проверьте ящик перед повтором.")
@@ -576,8 +620,71 @@ internal open class GmailMailbox(
         val internalAt: Long = 0L,
     )
 
-    private data class Page(val messages: List<Mail>)
+    private data class Page(val messages: List<Mail>, val failed: Int = 0)
     private data class Count(val value: Int, val capped: Boolean)
+    private data class CachedMail(val mail: Mail, val at: Long)
+
+    private val metadataCache = object : LinkedHashMap<String, CachedMail>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedMail>?): Boolean = size > CACHE_LIMIT
+    }
+    private val cacheLock = Any()
+
+    private fun cachedMetadata(id: String): Mail? = synchronized(cacheLock) {
+        val hit = metadataCache[id] ?: return null
+        if (clock() - hit.at > CACHE_TTL) {
+            metadataCache.remove(id)
+            null
+        } else {
+            hit.mail
+        }
+    }
+
+    private fun rememberMetadata(mail: Mail) {
+        synchronized(cacheLock) { metadataCache[mail.id] = CachedMail(mail, clock()) }
+    }
+
+    private fun invalidateMetadata(id: String) {
+        synchronized(cacheLock) { metadataCache.remove(id) }
+    }
+
+    private fun fetchMetadata(token: String, id: String): Mail =
+        cachedMetadata(id) ?: fetchMessage(token, id, full = false).also { rememberMetadata(it) }
+
+    private fun <T, R> parallelMap(items: List<T>, transform: (T) -> R): List<R> {
+        if (items.size <= 1) return items.map(transform)
+        val futures = items.map { item -> pool.submit(Callable { transform(item) }) }
+        return futures.map { future ->
+            try {
+                future.get()
+            } catch (e: ExecutionException) {
+                throw e.cause ?: e
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw e
+            }
+        }
+    }
+
+    private fun <T> attempt(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: java.util.concurrent.CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
+    }
+
+    private fun throwFatal(results: List<Result<*>>) {
+        results.firstNotNullOfOrNull { result ->
+            (result.exceptionOrNull() as? GmailHttpError)?.takeIf { it.status == 401 || it.status == 403 }
+        }?.let { throw it }
+    }
+
+    private fun accountKey(context: ToolCallContext): String {
+        val refresh = context.secrets?.get("refreshToken")?.jsonPrimitive?.contentOrNull.orEmpty()
+        if (refresh.isBlank()) return "default"
+        val digest = MessageDigest.getInstance("SHA-256").digest(refresh.toByteArray(Charsets.UTF_8))
+        return digest.take(8).joinToString("") { "%02x".format(it) }
+    }
 
     private fun count(token: String, query: String): Count {
         val root = gmailRequest(token, "GET", "messages?maxResults=100&q=${enc(query)}")
@@ -586,16 +693,16 @@ internal open class GmailMailbox(
     }
 
     private fun page(token: String, query: String, limit: Int): Page {
-        val suffix = buildString {
-            append("messages?maxResults=").append(limit.coerceIn(1, 20))
-            if (query.isNotBlank()) append("&q=").append(enc(query))
-            if ("in:spam" in query || "in:trash" in query) append("&includeSpamTrash=true")
+        val (ids, _) = listIds(token, query, limit, includeSpamTrash = "in:spam" in query || "in:trash" in query)
+        if (ids.isEmpty()) return Page(emptyList())
+        val results = parallelMap(ids) { id -> attempt { fetchMetadata(token, id) } }
+        throwFatal(results)
+        val failed = results.count { it.isFailure }
+        val messages = results.mapNotNull { it.getOrNull() }
+        if (messages.isEmpty() && failed > 0) {
+            throw results.first { it.isFailure }.exceptionOrNull() ?: IllegalStateException("Gmail metadata failed")
         }
-        val root = gmailRequest(token, "GET", suffix)
-        val ids = (root["messages"] as? JsonArray)
-            ?.mapNotNull { (it as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull }
-            .orEmpty()
-        return Page(ids.map { fetchMessage(token, it, full = false) })
+        return Page(messages, failed)
     }
 
     private fun messageList(token: String, query: String, limit: Int): List<Mail> =
@@ -656,8 +763,8 @@ internal open class GmailMailbox(
         val bytes = runCatching { java.util.Base64.getUrlDecoder().decode(raw) }.getOrNull()
             ?: return ""
         val text = String(bytes, Charsets.UTF_8)
-        if (!html) return text
-        return text
+        if (!html) return text.take(BODY_LIMIT)
+        return text.take(BODY_LIMIT)
             .replace(Regex("(?is)<(script|style).*?</\\1>"), " ")
             .replace(Regex("(?i)<br\\s*/?>"), "\n")
             .replace(Regex("(?i)</p>"), "\n")
@@ -675,6 +782,7 @@ internal open class GmailMailbox(
     protected open fun gmailRequest(token: String, method: String, path: String, body: String = ""): JsonObject {
         val url = URL("https://gmail.googleapis.com/gmail/v1/users/me/$path")
         val conn = url.openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        var ok = false
         try {
             conn.requestMethod = method
             conn.connectTimeout = 10_000
@@ -692,9 +800,18 @@ internal open class GmailMailbox(
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (status !in 200..299) throw GmailHttpError(status, gmailError(text))
-            return ModuleManifests.json.parseToJsonElement(text).jsonObject
+            // 204 No Content (e.g. messages.batchModify) has an empty body.
+            if (text.isBlank()) {
+                ok = true
+                return JsonObject(emptyMap<String, JsonElement>())
+            }
+            val parsed = ModuleManifests.json.parseToJsonElement(text).jsonObject
+            ok = true
+            return parsed
         } finally {
-            conn.disconnect()
+            // Keep successful connections in the JVM keep-alive pool; close only
+            // failed ones so half-read sockets are not reused.
+            if (!ok) conn.disconnect()
         }
     }
 

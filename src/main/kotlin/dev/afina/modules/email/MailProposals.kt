@@ -8,7 +8,7 @@ internal class MailProposals(private val clock: () -> Long = System::currentTime
     @Synchronized
     fun prepare(user: String, key: String, tool: String, ids: List<String>): Boolean {
         pending.entries.removeIf { it.value.expires <= clock() }
-        return pending.putIfAbsent(user to key, Proposal(tool, ids.toList(), clock() + 120_000)) == null
+        return pending.putIfAbsent(user to key, Proposal(tool, ids.toList(), clock() + 600_000)) == null
     }
 
     @Synchronized

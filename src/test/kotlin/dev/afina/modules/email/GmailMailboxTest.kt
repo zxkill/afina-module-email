@@ -205,7 +205,7 @@ class GmailMailboxTest {
         var now = 0L
         val proposals = MailProposals { now }
         assertTrue(proposals.prepare("u", "A", "email.cleanup", listOf("aa")))
-        now += 120_000
+        now += 600_000
         assertNull(proposals.consume("u", "A", "email.cleanup", emptyList()))
     }
 

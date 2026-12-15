@@ -116,7 +116,9 @@ class GmailMailboxTest {
         assertFalse(call("email.delete", "one", true, listOf("bb")).ok)
         assertFalse(call("email.delete", "one", true, ids, "other").ok)
         assertTrue(writes.isEmpty())
-        assertTrue(call("email.delete", "one", true, ids).ok)
+        val deleted = call("email.delete", "one", true, ids)
+        assertTrue(deleted.ok)
+        assertTrue(deleted.text, "Готово" in deleted.text && "1 письмо" in deleted.text && "Subject" !in deleted.text)
         assertFalse(call("email.delete", "one", true, ids).ok)
         assertEquals(listOf("messages/aa/trash"), writes)
     }
@@ -170,6 +172,7 @@ class GmailMailboxTest {
     @Test fun summaryRemembersWhatWasShown() {
         val first = call("email.summary", "first")
         assertTrue(first.text, first.text.contains("Непрочитанных: 2"))
+        assertFalse(first.text, "Subject" in first.text)
 
         now += 60_000
         val quiet = call("email.summary", "quiet")
@@ -181,6 +184,7 @@ class GmailMailboxTest {
         internalAt["cc"] = now
         val fresh = call("email.summary", "fresh")
         assertTrue(fresh.text, fresh.text.contains("1 новое письмо"))
+        assertFalse(fresh.text, "Subject" in fresh.text)
         val freshDisplay = fresh.displayText.orEmpty()
         assertTrue(freshDisplay, "Subject CC" in freshDisplay)
         assertTrue(fresh.modelText.orEmpty(), "[id=cc]" in fresh.modelText.orEmpty())

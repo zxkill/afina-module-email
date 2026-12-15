@@ -183,12 +183,7 @@ internal open class GmailMailbox(
             val text = buildString {
                 append("Непрочитанных: ${countText(unreadCount)}")
                 if (important > 0) append(", важных: $important")
-                append(".")
-                if (top.isNotEmpty()) {
-                    append(if (important > 0) " Главное: " else " Последние: ")
-                    append(top.take(3).joinToString("; ") { "${shortFrom(it.from)}: ${it.subject}" })
-                    append(".")
-                }
+                append(". Список на экране.")
             }
             if (!explicit && interactive) seenStore.mark(user, account, now, emptyList())
             return ToolCallResult(true, text, buildJsonObject {
@@ -263,17 +258,11 @@ internal open class GmailMailbox(
             })
         }
 
-        val people = mails.count { fromPerson(it) }
         val text = buildString {
             append("${period.replaceFirstChar { it.uppercaseChar() }}: $totalNewText $totalNewWord.")
-            if (people > 0) append(" От людей: $people.")
             append(" Непрочитанных: ${countText(unreadCount)}")
             if (important > 0) append(", важных: $important")
-            append(".")
-            append(" Главное: ")
-            append(mails.take(3).joinToString("; ") { "${shortFrom(it.from)} — ${it.subject.take(60)}" })
-            append(".")
-            if (totalNew > mails.size) append(" Показаны последние ${mails.size}.")
+            append(". Список на экране.")
             if (failures > 0) append(" Часть писем не удалось загрузить.")
         }
         val display = buildString {
@@ -438,7 +427,7 @@ internal open class GmailMailbox(
         }.toString()
         gmailRequest(token, "POST", "messages/batchModify", body)
         ids.forEach { invalidateMetadata(it) }
-        val text = "Отмечено прочитанными: ${ids.size}."
+        val text = "Готово, я отметила прочитанными: ${ids.size}."
         return ToolCallResult(true, text, buildJsonObject {
             put("count", ids.size); put("ids", buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } })
         }, modelText = "$text\n" + ids.mapIndexed { index, id -> "${index + 1}. [id=$id]" }.joinToString("\n"))
@@ -600,7 +589,11 @@ internal open class GmailMailbox(
         val count = done.size
         if (count != ids.size) return ToolCallResult.failure("partial_change",
             "Gmail подтвердил изменение $count из ${ids.size} писем. Проверьте ящик перед повтором.")
-        val text = if (undo) "Возвращено писем: $count." else "Перемещено в Корзину: $count."
+        val text = if (undo) {
+            "Готово, я вернула $count ${plural(count, "письмо", "письма", "писем")} из Корзины."
+        } else {
+            "Готово, я удалила $count ${plural(count, "письмо", "письма", "писем")}."
+        }
         return ToolCallResult(true, text, buildJsonObject {
             put("count", count); put("ids", buildJsonArray { done.forEach { add(JsonPrimitive(it)) } })
         }, modelText = "$text\n" + done.mapIndexed { index, id -> "${index + 1}. [id=$id]" }.joinToString("\n"))

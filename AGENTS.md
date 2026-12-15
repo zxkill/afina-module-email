@@ -5,8 +5,9 @@
 
 ## Что важно
 
-- `manifest.json`: id `dev.afina.email`, version `0.7.0`, `minServerVersion`
-  `0.7.18`, entryPoint `dev.afina.modules.email.EntryPoint`.
+- `manifest.json`: id `dev.afina.email`, version `0.7.2`, `minServerVersion`
+  `0.7.18`, `requiresUser: true`, entryPoint `dev.afina.modules.email.EntryPoint`.
+  У инструментов есть `title` для панели и промпта.
 - Инструменты: `email.list`, `email.summary`, `email.cleanup`, `email.read`,
   `email.mark_read`, `email.delete`, `email.untrash`. `email.cleanup` — единственный
   путь чистки: строит список и показывает подтверждение с кнопками; голосом

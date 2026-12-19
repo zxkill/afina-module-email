@@ -15,6 +15,7 @@ class GmailMailboxTest {
     private val messageGets = java.util.Collections.synchronizedList(mutableListOf<String>())
     private var inbox = listOf("aa", "bb")
     private var unread = linkedSetOf("aa", "bb")
+    private val important = mutableSetOf("aa")
     private val receiptIds = mutableSetOf<String>()
     private val internalAt = mutableMapOf("aa" to 1_000_000L, "bb" to 1_001_000L)
     private var now = 1_700_000_000_000L
@@ -39,6 +40,7 @@ class GmailMailboxTest {
                     queries += query
                     val max = Regex("maxResults=(\\d+)").find(path)?.groupValues?.get(1)?.toIntOrNull() ?: 100
                     var matching = if ("is:unread" in query) inbox.filter { it in unread } else inbox
+                    if ("is:important" in query) matching = matching.filter { it in important }
                     if ("from:alfabank" in query) matching = matching.filter { it in setOf("aa") }
                     put("messages", buildJsonArray { matching.take(max).forEach { add(buildJsonObject { put("id", it) }) } })
                     if (matching.size >= max) put("nextPageToken", "more")
@@ -48,10 +50,14 @@ class GmailMailboxTest {
                     messageGets += id
                     put("id", id)
                     put("internalDate", (internalAt[id] ?: 0L).toString())
-                    put("labelIds", buildJsonArray { if (id in unread) add("UNREAD") })
+                    put("labelIds", buildJsonArray {
+                        if (id in unread) add("UNREAD")
+                        if (id in important) add("IMPORTANT")
+                    })
                     put("payload", buildJsonObject {
                         put("headers", buildJsonArray {
                             val subject = if (id in receiptIds) "Ваш чек за покупку" else "Subject " + id.uppercase()
+                            if (id == "aa") add(buildJsonObject { put("name", "From"); put("value", "Сервис <no-reply@example.test>") })
                             add(buildJsonObject { put("name", "Subject"); put("value", subject) })
                         })
                         if (path.contains("format=full")) {
@@ -102,7 +108,7 @@ class GmailMailboxTest {
 
     @Test fun listAndSpecificDeletion() {
         val list = call("email.list", "list")
-        assertTrue(list.displayText!!.contains("1. неизвестный — Subject AA"))
+        assertTrue(list.displayText, list.displayText!!.contains("1. Сервис <no-reply@example.test> — Subject AA"))
         assertFalse(list.displayText!!.contains("id="))
         assertFalse(list.text.contains("Subject"))
         assertTrue(list.modelText!!.contains("1. [id=aa]"))
@@ -287,6 +293,37 @@ class GmailMailboxTest {
         assertTrue(proposals.prepare("u", "A", "email.cleanup", listOf("aa")))
         now += 600_000
         assertNull(proposals.consume("u", "A", "email.cleanup", emptyList()))
+    }
+
+    @Test fun feedProjectionIsReadOnlyAndDoesNotConsumeTheCheckpoint() {
+        internalAt["aa"] = now - 10_000
+        internalAt["bb"] = now - 5_000
+        val beforeLastSeen = seen.lastSeen("user", "default")
+        val beforeSeen = seen.seen("user", "default")
+        val items = mailbox.feed("fake", now - 60_000, null)!!
+        assertEquals(listOf("aa"), items.map { it.ref })
+        assertEquals("Сервис — Subject AA", items.single().text)
+        assertTrue(items.single().important && items.single().personal)
+        assertEquals("morning", items.single().topic)
+        assertEquals(now - 10_000, items.single().at)
+        assertEquals(beforeLastSeen, seen.lastSeen("user", "default"))
+        assertEquals(beforeSeen, seen.seen("user", "default"))
+        assertTrue(writes.isEmpty())
+        assertTrue(queries.any { "is:unread" in it && "is:important" in it && "after:" in it })
+
+        // Recheck by ref reflects external changes and never invents importance.
+        assertEquals(listOf("aa"), mailbox.feed("fake", now - 60_000, "aa")!!.map { it.ref })
+        assertTrue(mailbox.feed("fake", now - 60_000, "bb")!!.isEmpty())
+        unread.remove("aa")
+        assertTrue(mailbox.feed("fake", now - 60_000, "aa")!!.isEmpty())
+        assertTrue(mailbox.feed("fake", now - 60_000, "bad/id")!!.isEmpty())
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun feedProjectionFailsClosedWhenGmailIsUnavailable() {
+        internalAt["unavailable"] = now - 10_000
+        assertNull(mailbox.feed("fake", now - 60_000, "unavailable"))
+        assertTrue(writes.isEmpty())
     }
 
     @Test fun manifestUsesExactCommands() {

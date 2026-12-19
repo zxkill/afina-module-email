@@ -26,11 +26,26 @@ class EmailModule(
     private val oauth: OAuthService,
     override val manifest: ModuleManifest,
     host: ModuleHost,
-) : BuiltinModule {
+) : BuiltinModule, FeedProvider {
     private val mailbox = GmailMailbox(
         seenStore = ModuleMailSeenStore(host, manifest.id),
         proposals = MailProposals(storageFor = { user -> host.storage(manifest.id, user) }),
     )
+
+    override val feedId: String = "mail"
+    override val readTool: String = "email.summary"
+
+    /**
+     * Read-only projection for another module. Unlike `email.summary`, this
+     * never moves the "shown" checkpoint and never writes to Gmail.
+     */
+    override fun fetch(user: String, since: Long, ref: String?): List<FeedEntry>? {
+        if (!oauth.isAuthorized(user, manifest.id)) return null
+        val outcome = runCatching { kotlinx.coroutines.runBlocking { oauth.token(user, manifest) } }.getOrNull()
+            ?: return null
+        val token = outcome.token ?: return null
+        return mailbox.feed(token, since, ref)
+    }
 
     override suspend fun authorize(context: ToolCallContext, tool: ToolManifest): PermissionDecision? {
         val userId = context.userId ?: return PermissionDecision(false, false, "user_required")
@@ -83,6 +98,50 @@ internal open class GmailMailbox(
     }
 
     // ------------------------------------------------------------------ reading
+
+    /**
+     * Owner-scoped projection of unread important mail for another module.
+     * It does not touch `seenStore` or any Gmail label. Returns null when the
+     * source is unavailable so callers can report a partial failure.
+     */
+    fun feed(token: String, since: Long, ref: String?): List<FeedEntry>? {
+        if (since < 0) return null
+        return try {
+            if (ref != null) {
+                if (!FEED_REF.matches(ref)) return emptyList()
+                // A fresh read by ref must not trust the short metadata cache:
+                // a message may have been read or re-labelled a second ago.
+                val mail = fetchMessage(token, ref, full = false)
+                if (!feedable(mail, since)) return emptyList()
+                listOf(feedEntry(mail))
+            } else {
+                val (ids, _) = listIds(token, "is:unread is:important after:${since / 1000}", FEED_LIMIT)
+                if (ids.isEmpty()) return emptyList()
+                val results = parallelMap(ids) { id -> attempt { fetchMessage(token, id, full = false) } }
+                throwFatal(results)
+                if (results.all { it.isFailure }) return null
+                results.mapNotNull { it.getOrNull() }
+                    .filter { feedable(it, since) }
+                    .distinctBy { it.id }
+                    .sortedByDescending { it.internalAt }
+                    .take(FEED_LIMIT)
+                    .map(::feedEntry)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun feedable(mail: Mail, since: Long) =
+        mail.unread && mail.important && mail.internalAt > 0L && mail.internalAt >= since
+
+    private fun feedEntry(mail: Mail): FeedEntry {
+        val from = mail.from.trim().takeIf { it.isNotBlank() }?.let(::shortFrom)
+        val subject = mail.subject.trim().ifBlank { "(без темы)" }
+        val text = listOfNotNull(from, subject).joinToString(" — ")
+            .replace('\n', ' ').replace('\r', ' ').take(400)
+        return FeedEntry(mail.id, text, mail.internalAt, topic = "morning", important = true, personal = true)
+    }
 
     private fun list(token: String, args: JsonObject): ToolCallResult {
         val limit = (args.intArg("limit") ?: 8).coerceIn(1, 20)
@@ -500,6 +559,8 @@ internal open class GmailMailbox(
 
     private companion object {
         const val NEW_LIMIT = 8
+        const val FEED_LIMIT = 8
+        val FEED_REF = Regex("^[A-Za-z0-9_-]{1,80}$")
         const val CACHE_LIMIT = 200
         const val CACHE_TTL = 120_000L
         const val PARALLEL = 8
@@ -611,6 +672,7 @@ internal open class GmailMailbox(
         val unread: Boolean,
         val newsletter: Boolean,
         val internalAt: Long = 0L,
+        val important: Boolean = false,
     )
 
     private data class Page(val messages: List<Mail>, val failed: Int = 0)
@@ -728,6 +790,7 @@ internal open class GmailMailbox(
             unread = "UNREAD" in labels,
             newsletter = header("List-Unsubscribe").isNotBlank(),
             internalAt = root["internalDate"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: 0L,
+            important = "IMPORTANT" in labels,
         )
     }
 

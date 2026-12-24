@@ -1,11 +1,25 @@
 # Почта для Афины
 
+<!-- afina-module-header -->
+<p align="center">
+  <img src="docs/screenshots/preview.png" alt="Экран модуля «Почта» в Афине Core: список действий Gmail без выполнения" width="100%">
+</p>
+
+**Официальный DEX-модуль Афины Core** · `id: dev.afina.email` · версия `0.8.0` · требуется Core `0.8.0`+
+
+[Афина Core](https://github.com/zxkill/afina-core) · [Все модули](https://github.com/zxkill/afina-core#модули-и-функции-телефона) · [Релизы модуля](https://github.com/zxkill/afina-module-email/releases/latest) · [Контракт модулей](https://github.com/zxkill/afina-core/blob/main/docs/MODULE_CONTRACT.md)
+
+Установка: **Все возможности → Каталог модулей** в Афине Core 0.10.0+ (в прежних версиях — **Возможности → Каталог модулей**). Пакет подписан официальным ключом каталога.
+
+---
+
+
 Модуль Gmail для Афины. Для подключения нужны только два значения: Google OAuth
 Client ID и Client Secret. Redirect URI и публичный адрес не требуются — вход
 возвращается в Афину на самом телефоне.
 
-Установка доступна через «Возможности → Каталог модулей» в Афине Core 0.7.18 и
-новее. GitHub Release содержит `module.zip` с DEX-кодом и подписанным манифестом.
+Установка доступна через «Все возможности → Каталог модулей» в Афине Core 0.10.0 и
+новее (требуется Core 0.8.0+). GitHub Release содержит `module.zip` с DEX-кодом и подписанным манифестом.
 Исходный `manifest.json` содержит метаданные сборки.
 
 ## Подключение
